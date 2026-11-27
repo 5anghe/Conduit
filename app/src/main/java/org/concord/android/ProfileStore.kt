@@ -31,10 +31,6 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
     internal var applySerial = 0L
         private set
     private var secret = ""
-    private var panelController: PanelController? = null
-
-    internal fun activePanelController(rpc: CoreRpc): PanelController? =
-        saved?.takeIf { hasConfiguration(rpc, it) }?.let { panelController }
 
     internal val generatedControllerRevision: String?
         get() = saved?.takeIf { it.has("nodeCache") }?.profileText("revision")
@@ -462,7 +458,6 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
             }
             configuredSession = null
             resourceState.clearConfiguration()
-            panelController = null
             applySerial++
             call(rpc, "config.apply", params, "核心无法应用配置", config.profileText("secret"))
         }
@@ -480,7 +475,6 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         adoptSnapshot(profile, snapshot)
         seq = snapshot.optLong("seq", -1L)
         profile.put("warnings", warnings(result.optJSONArray("warnings"), names, oldSecret, config.profileText("secret")))
-        if (controller) panelController = PanelController.from(host.getString("externalController"), nextSecret.isNotEmpty())
         profile.remove("legacyResources")
     }
 

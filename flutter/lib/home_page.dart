@@ -39,7 +39,6 @@ class _HomePageState extends State<HomePage> {
   ({bool running, Object? phase})? _awaitingPowerState;
   Timer? _powerStateTimeout;
   bool _retryPending = false;
-  bool _panelPending = false;
 
   ({bool running, Object? phase}) get _powerState {
     final state = widget.client.state;
@@ -53,13 +52,6 @@ class _HomePageState extends State<HomePage> {
         false => _PowerAction.start,
         null => null,
       };
-
-  bool get _canOpenPanel {
-    final client = widget.client;
-    return client.ready &&
-        client.state['running'] == true &&
-        client.state['canOpenPanel'] == true;
-  }
 
   @override
   void initState() {
@@ -153,22 +145,6 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _openPanel() async {
-    if (!_canOpenPanel || _panelPending) return;
-    setState(() => _panelPending = true);
-    try {
-      await widget.client.invoke('openPanel');
-    } on PlatformException catch (error) {
-      if (mounted) {
-        showActionError(context, error.message ?? '无法打开外部管理面板，请重试');
-      }
-    } catch (_) {
-      if (mounted) showActionError(context, '无法打开外部管理面板，请重试');
-    } finally {
-      if (mounted) setState(() => _panelPending = false);
-    }
-  }
-
   Future<void> _setMode(
     ConcordClient client,
     String? profileId,
@@ -224,20 +200,6 @@ class _HomePageState extends State<HomePage> {
     return ConcordPage(
       title: appName,
       storageKey: const PageStorageKey('home'),
-      actions: [
-        if (_canOpenPanel)
-          Padding(
-            padding: const EdgeInsetsDirectional.only(end: 16),
-            child: AppBarActionButton(
-              data: IconButtonData(
-                glyph: AppGlyphs.link,
-                onPressed: _panelPending ? null : _openPanel,
-                tooltip: '打开外部管理面板',
-                isLoading: _panelPending,
-              ),
-            ),
-          ),
-      ],
       children: [
         if (!ready) ...[
           Card(

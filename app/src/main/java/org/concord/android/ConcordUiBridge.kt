@@ -273,13 +273,6 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
                     result.success(null)
                 }
                 "copyControllerSecret" -> requestSecret(result)
-                "openPanel" -> {
-                    requireReady()
-                    requireForeground()
-                    BrowserPanelLauncher(activity, result, {
-                        resumed && ready && !exiting && !closed && snapshot.optBoolean("canOpenPanel")
-                    }, ::submit).open()
-                }
                 "installedApps" -> background(result, "无法读取应用列表") { installedApps(activity.packageManager) }
                 "smartScopePackages" -> SmartScopePackages.handle(activity, args, result)
                 "appIcon" -> {

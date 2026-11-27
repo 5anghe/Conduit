@@ -28,8 +28,7 @@ class _Client extends ConcordClient {
   final commandArgs = <Map<String, dynamic>>[];
   Future<void>? reply;
 
-  void emit(Map<String, dynamic> changes, {bool? isReady}) {
-    ready = isReady ?? ready;
+  void emit(Map<String, dynamic> changes) {
     state = {...state, ...changes};
     notifyListeners();
   }
@@ -239,39 +238,6 @@ void main() {
       'action': 'mode',
       'args': {'mode': 'direct'},
     });
-  });
-
-  testWidgets('panel requires a ready, running, eligible snapshot', (
-    tester,
-  ) async {
-    final client = _Client()
-      ..emit({
-        'canOpenPanel': true,
-        'controller': 'http://localhost:9090',
-        'secret': 'verification-secret',
-      });
-    await _show(tester, HomePage(client: client, onProfiles: () {}));
-    final panel = find.byTooltip('打开外部管理面板');
-    expect(panel, findsNothing);
-
-    client.emit({'phase': 'running', 'running': true}, isReady: false);
-    await tester.pump();
-    expect(panel, findsNothing);
-    client.emit({'canOpenPanel': 1}, isReady: true);
-    await tester.pump();
-    expect(panel, findsNothing);
-    client.emit({'canOpenPanel': true});
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(panel, findsOneWidget);
-    await tester.tap(panel);
-    expect(client.methods, ['openPanel']);
-    expect(find.textContaining('localhost'), findsNothing);
-    expect(find.textContaining('verification-secret'), findsNothing);
-    client.emit({'canOpenPanel': false});
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(panel, findsNothing);
   });
 
   testWidgets(

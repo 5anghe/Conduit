@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 fun main() {
     sandbox(::migrationAndStreamedExport)
     sandbox(::selectionAndRollback)
+    sandbox(::externalControllerSettings)
     sandbox(::pauseBeforeActiveApply)
     sandbox(::conditionalUpdatesAndLastGood)
     sandbox(::providerPathsAndStoppedDeletion)
@@ -21,7 +22,7 @@ fun main() {
     sandbox(::ambiguousResourceStatusMigration)
     sandbox(::concurrentOrder)
     resourceStatusPages()
-    println("11 profile store tests passed")
+    println("12 profile store tests passed")
 }
 
 private fun migrationAndStreamedExport(fixture: Fixture) = with(fixture) {
@@ -86,6 +87,29 @@ private fun selectionAndRollback(fixture: Fixture) = with(fixture) {
     check(summary().getString("mode") == "global" && order() == listOf(first, second))
     reload()
     check(active() == first && summary().getString("scope") == "deny")
+}
+
+private fun externalControllerSettings(fixture: Fixture) = with(fixture) {
+    val address = "127.0.0.1:9191"
+    val secret = "fixture-controller-secret"
+    val origin = "https://dashboard.example"
+    command("addProfileFile", document("""
+        external-controller: "$address"
+        secret: "$secret"
+        external-controller-cors:
+          allow-origins: ["$origin"]
+          allow-private-network: false
+    """.trimIndent()))
+    check(summary().getString("controller") == address && secret !in summary().toString())
+    check(core.appliedHost.getString("externalController").isEmpty())
+    check(core.appliedHost.getString("secret").isEmpty() && core.appliedHost.getJSONObject("externalControllerCors").length() == 0)
+
+    store.apply(core)
+    check(core.appliedHost.getString("externalController") == address && core.appliedHost.getString("secret") == secret)
+    val cors = core.appliedHost.getJSONObject("externalControllerCors")
+    val origins = cors.getJSONArray("allowOrigins")
+    check(origins.length() == 1 && origins.getString(0) == origin)
+    check(!cors.getBoolean("allowPrivateNetwork"))
 }
 
 private fun pauseBeforeActiveApply(fixture: Fixture) = with(fixture) {

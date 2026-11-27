@@ -72,7 +72,6 @@ void main() {
             'mode': 'rule',
             'running': running,
             'phase': running ? 'running' : 'stopped',
-            'canOpenPanel': running,
           },
         }),
         null,
@@ -95,7 +94,7 @@ void main() {
 
     await publish(running: true);
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.byTooltip('打开外部管理面板'), findsOneWidget);
+    expect(find.bySemanticsLabel('关闭 VPN'), findsOneWidget);
     await _writePng(
       tester,
       boundary,

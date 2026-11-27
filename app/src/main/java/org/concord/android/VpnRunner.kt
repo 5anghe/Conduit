@@ -65,10 +65,6 @@ class VpnRunner : VpnService() {
     private var lastNetwork: VpnNetwork.State? = null
     private var seq = -1L
     private var effective: JSONObject? = null
-    private var localPanel: PanelSession? = null
-    private var checkedPanel: PanelController? = null
-    private var panelListening = false
-    private var panelEngineFailed = false
     private var device: VpnTun? = null
     private var plan: VpnTun.Plan? = null
     private var profileTransition: VpnTun.Plan? = null
@@ -161,9 +157,6 @@ class VpnRunner : VpnService() {
             VpnIpc.OBSERVE -> {
                 observers[client.binder] = client
                 lastState?.let { send(client, it.toString()) }
-                if (requested.running) submit {
-                    if (checkPanelListener(activePanel(), recheck = true)) publish()
-                }
                 refreshNotification()
             }
             VpnIpc.UNOBSERVE -> observers.remove(client.binder)
@@ -187,19 +180,12 @@ class VpnRunner : VpnService() {
     private fun executeCommand(client: Messenger, id: Int, action: String, args: JSONObject) {
         var json: String? = null
         val error = try {
-            when (action) {
-                "resourcesPage" -> {
-                    json = resourcesPage(args).toString()
-                    null
-                }
-                "openPanel" -> {
-                    json = openPanel().toString()
-                    null
-                }
-                else -> command(action, args)
-            }
+            if (action == "resourcesPage") {
+                json = resourcesPage(args).toString()
+                null
+            } else command(action, args)
         } catch (e: Exception) {
-            failure(e, if (action == "openPanel") "无法启动本机管理面板，请重试" else "无法完成配置操作")
+            failure(e, "无法完成配置操作")
         } catch (_: LinkageError) {
             "无法加载 Concord 核心库"
         }
@@ -349,9 +335,6 @@ class VpnRunner : VpnService() {
                 dispatchCore {
                     if (rpc === core && effective != null) {
                         engineFaults = data.optJSONArray("faults") ?: JSONArray()
-                        panelEngineFailed = data.optString("state") == "failed" ||
-                            (0 until engineFaults.length()).any { engineFaults.optJSONObject(it)?.optString("service") == "tun" }
-                        checkPanelListener(activePanel(), recheck = true)
                         publish()
                     }
                 }
@@ -651,7 +634,6 @@ class VpnRunner : VpnService() {
         runCatching { rpc?.call("tun.stop") }
         runCatching { profileTransition?.let(::establishDevice) }
         profiles.abandonChange()
-        closePanel()
         effective = null
         profileRecoveryBlocked = true
         tunnelChanged(device != null)
@@ -730,7 +712,6 @@ class VpnRunner : VpnService() {
     }
 
     private fun stopForwarding(persist: Boolean = true) {
-        closePanel()
         val core = rpc
         trafficTag = null
         runCatching { trafficWatch?.close() }
@@ -749,7 +730,6 @@ class VpnRunner : VpnService() {
         profileRecoveryBlocked = false
         since = 0L
         effective = null
-        panelEngineFailed = false
         engineFaults = JSONArray()
         attemptedRefresh = null
     }
@@ -826,70 +806,8 @@ class VpnRunner : VpnService() {
 
     private fun alwaysOn(): Boolean = if (Build.VERSION.SDK_INT >= 29) isAlwaysOn else systemStarted
 
-    private fun activePanel(): PanelController? {
-        if (!requested.running || !tunnelRunning || phase != "running" || panelEngineFailed) return null
-        return rpc?.let(profiles::activePanelController)
-    }
-
-    private fun checkPanelListener(panel: PanelController?, recheck: Boolean = false): Boolean {
-        val changed = checkedPanel !== panel
-        if (!changed && !recheck) return false
-        val wasListening = panelListening
-        checkedPanel = panel
-        panelListening = panel?.isListening() == true
-        if (!panelListening) closePanel()
-        if (changed && panel != null && !panelListening) main.postDelayed({
-            if (requested.running && !destroyed && !retiring) submit {
-                if (activePanel() === panel && checkedPanel === panel && !panelListening) {
-                    panelListening = panel.isListening()
-                    if (panelListening) publish()
-                }
-            }
-        }, 250L)
-        return panelListening != wasListening
-    }
-
-    private fun openPanel(): JSONObject {
-        val turn = requested
-        val target = activePanel() ?: throw ProfileException("当前 VPN 没有可用的管理面板")
-        closePanel()
-        panelListening = target.isListening()
-        if (!panelListening || requested !== turn) {
-            publish()
-            throw ProfileException("当前外部控制器未就绪，请检查配置后重试")
-        }
-        val key = Any()
-        val server = LocalPanelServer.open(assets, getString(R.string.app_name)) { action, parameters ->
-            val response = worker.submit<JSONObject?> {
-                val core = rpc
-                if (localPanel?.key !== key || requested !== turn || activePanel() !== target || core == null) null
-                else PanelControls.execute(core, action, parameters)
-            }
-            try {
-                response.get()
-            } finally {
-                if (!response.isDone) response.cancel(false)
-            }
-        }
-        if (requested !== turn) {
-            server.close()
-            throw ProfileException("VPN 状态已改变，请重新打开管理面板")
-        }
-        localPanel = PanelSession(target, turn, key, server)
-        return JSONObject().put("url", server.launchUrl)
-    }
-
-    private fun closePanel() {
-        localPanel?.server?.close()
-        localPanel = null
-    }
-
     private fun publish() {
-        val panel = activePanel()
-        localPanel?.let { if (it.controller !== panel || it.turn !== requested) closePanel() }
-        checkPanelListener(panel)
         val state = runCatching { profiles.summary() }.getOrElse { JSONObject().put("hasProfile", false) }
-        state.put("canOpenPanel", panelListening && requested.running)
         val warnings = warningStrings(state.optJSONArray("warnings"))
         for (i in 0 until engineFaults.length()) {
             val fault = engineFaults.optJSONObject(i) ?: continue
@@ -954,8 +872,6 @@ class VpnRunner : VpnService() {
     }
 
     private class RunIntent(val running: Boolean)
-
-    private class PanelSession(val controller: PanelController, val turn: RunIntent, val key: Any, val server: LocalPanelServer)
 
     companion object {
         private const val INTENT_PREFS = "vpn_intent"

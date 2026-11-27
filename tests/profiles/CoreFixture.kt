@@ -10,6 +10,8 @@ class CoreRpc(private val home: File) {
     private var mode = "rule"
     var selections = JSONObject()
     var applied = JSONObject()
+    lateinit var appliedHost: JSONObject
+        private set
     var providers = JSONArray()
     var generatedRule: String? = null
     internal val providerOps = mutableListOf<Pair<String, ResourceKey>>()
@@ -51,6 +53,7 @@ class CoreRpc(private val home: File) {
             } ?: original
             if (overlay != null) File(home, "config.yaml").writeText(config.toString())
             applied = config
+            appliedHost = params.getJSONObject("host")
             applications++
             onApply(config)
             if (config.optBoolean("rejectApply")) throw CoreRpcException(JSONObject().put("message", "invalid fixture rules"))

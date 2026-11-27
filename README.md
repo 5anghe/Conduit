@@ -8,7 +8,7 @@ Conduit requires Android 8.0 (API 26) or later. The APKs for arm64-v8a and x86_6
 
 - **VPN switch.** The blue button is a still circle when the VPN is off. When the VPN is on, its wavy outline rotates around a stationary pause icon. The switch has no visible on/off caption.
 - **Profiles.** The FlClash `rs`-style list accepts local files and subscription links. Refresh subscriptions individually or together and drag profiles to reorder them. Each card shows its source and marks the current profile. Tap another card to switch, or long-press a card to replace its contents from a file or export the saved original.
-- **Management panel.** When the VPN is running and its external controller is ready, tap the panel button on the home screen to open the bundled local panel in the system browser. Use it to change modes or select nodes. Android serves the page locally. The core does not host `external-ui`. [Controller compatibility](https://github.com/Vialibrex/concord/blob/main/docs/compatibility.md)
+- **External controller.** Open your preferred Clash-compatible dashboard in a browser and connect it to the address and port set by `external-controller` in your active profile. Enter the profile's `secret` if configured. For a controller bound to `0.0.0.0`, use `127.0.0.1` on the phone. [Controller compatibility](https://github.com/Vialibrex/concord/blob/main/docs/compatibility.md)
 - **Background.** The interface can release its process after about 15 seconds in the background while an active VPN keeps running. The app waits for system file selection or permission prompts and pending writes, and saves per-app proxy edits as drafts. Android may delay release if it freezes the interface process.
 
 ## Build

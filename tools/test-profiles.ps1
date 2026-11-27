@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot '../app/src/main/java/org/concord/android'
 $tests = Join-Path $PSScriptRoot '../tests/profiles'
 $main = @('ProfileStore', 'ProfileLibrary', 'ProfileProviderPaths', 'ProfileProviderNames', 'ProfileStorage', 'ProfileSubscription',
-    'ProfileResources', 'ProfileYaml', 'ScopeStore', 'PanelController', 'LocalPanelServer') | ForEach-Object { Join-Path $source "$_.kt" }
+    'ProfileResources', 'ProfileYaml', 'ScopeStore') | ForEach-Object { Join-Path $source "$_.kt" }
 $fixtures = @(Get-ChildItem -LiteralPath $tests -Filter '*.kt' | Select-Object -ExpandProperty FullName)
 $classpath = @((Resolve-Path -LiteralPath $JsonJar).Path, (Resolve-Path -LiteralPath $SnakeYamlJar).Path)
 $separator = [IO.Path]::PathSeparator
