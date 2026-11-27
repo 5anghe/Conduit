@@ -17,6 +17,9 @@ require(selectedAbis.isNotEmpty() && selectedAbis.all { it in supportedAbis }) {
     "Set -PconcordAbis to a comma-separated selection of ${supportedAbis.keys.joinToString()}"
 }
 val localSigning = providers.gradleProperty("concordLocalSigning").map(String::toBooleanStrict).getOrElse(false)
+val pubspec = providers.fileContents(rootProject.layout.projectDirectory.file("flutter/pubspec.yaml")).asText.get()
+val releaseVersion = Regex("""(?m)^version: (\d+\.\d+\.\d+)\+(\d+)\s*$""").find(pubspec)
+    ?: error("Expected version: major.minor.patch+build in flutter/pubspec.yaml")
 
 android {
     namespace = "org.concord.android"
@@ -28,8 +31,8 @@ android {
         applicationId = "com.wanghe.conduit"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.3.1"
+        versionCode = releaseVersion.groupValues[2].toInt()
+        versionName = releaseVersion.groupValues[1]
 
         externalNativeBuild {
             cmake {

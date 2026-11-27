@@ -13,12 +13,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$revision = '382aeab430ba0e1b36334bea96a69831b6d5ea5e'
-$sourceUrl = "https://codeload.github.com/chen08209/concord/tar.gz/$revision"
-$sourceHash = 'c3817c96226036956130fbb00409e0636b4216a0448760330367234b276cbb9c'
-$caName = 'cacert-2026-09-25.pem'
+$pin = Get-Content -Raw -LiteralPath (Join-Path $repo 'core.lock.json') | ConvertFrom-Json
+$revision = $pin.revision
+$caName = $pin.caBundle
+$rustChannel = $pin.rustToolchain
+if ($rustChannel -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Rust toolchain in core.lock.json.' }
+if ($revision -cnotmatch '^[0-9a-f]{40}$' -or $caName -cnotmatch '^cacert-\d{4}-\d{2}-\d{2}\.pem$') {
+    throw 'Invalid Concord revision or CA bundle name in core.lock.json.'
+}
+$sourceUrl = "https://codeload.github.com/Vialibrex/concord/tar.gz/$revision"
 $caUrl = "https://curl.se/ca/$caName"
-$caHash = 'a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505'
 $cacheRoot = Join-Path $repo 'target/android-core'
 $cache = Join-Path $cacheRoot $revision
 
@@ -63,10 +67,11 @@ try {
     $sourceArchive = Join-Path $cache 'concord.tar.gz'
     $caBundle = Join-Path $cache $caName
     $provenance = [ordered]@{
-        repository = 'https://github.com/chen08209/concord'
+        repository = 'https://github.com/Vialibrex/concord'
         commit = $revision
-        source = Get-VerifiedInput $sourceUrl $sourceArchive $sourceHash
-        caBundle = Get-VerifiedInput $caUrl $caBundle $caHash
+        rustToolchain = $rustChannel
+        source = Get-VerifiedInput $sourceUrl $sourceArchive $pin.sourceSha256
+        caBundle = Get-VerifiedInput $caUrl $caBundle $pin.caSha256
     }
     if ($SourceOnly) {
         $provenance | ConvertTo-Json -Depth 4
@@ -127,14 +132,8 @@ try {
         & tar -xf $sourceArchive -C $source --strip-components 1
         if ($LASTEXITCODE) { throw 'Could not extract the verified Concord source.' }
         [IO.File]::Copy($caBundle, (Join-Path $source 'assets/ca-certificates.crt'), $true)
-        $toolchainSpec = Get-Content -LiteralPath (Join-Path $source 'rust-toolchain.toml') -Raw
-        if ($toolchainSpec -notmatch '(?m)^channel\s*=\s*"([^"]+)"\s*$') {
-            throw 'The pinned source does not specify a Rust toolchain channel.'
-        }
-        $rustChannel = $Matches[1]
         $manifest = Join-Path $source 'Cargo.toml'
         $cargoConfig = Join-Path $source '.cargo/config.toml'
-        $provenance.rustToolchain = $rustChannel
         $provenance.libraries = [ordered]@{}
 
         if (Test-Path -LiteralPath $destination) {

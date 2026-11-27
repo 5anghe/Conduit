@@ -1,0 +1,86 @@
+name: Sync Concord core
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-concord-core
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      candidate: ${{ steps.candidate.outputs.commit }}
+      branch: ${{ steps.candidate.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check for a new Concord revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_update_core.py'
+          python3 -B tools/update-core.py
+
+      - name: Stage the candidate for the Android build
+        id: candidate
+        run: |
+          if git diff --quiet -- core.lock.json flutter/pubspec.yaml; then
+            echo "Conduit is up to date with Concord's core changes." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          revision=$(jq -er '.revision' core.lock.json)
+          branch="automation/concord-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- core.lock.json flutter/pubspec.yaml
+          git commit -m "chore(core): update Concord to ${revision:0:12}"
+          git push origin "HEAD:refs/heads/$branch"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "Building [Concord ${revision:0:12}](https://github.com/Vialibrex/concord/commit/$revision)." >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.candidate != ''
+    uses: ./.github/workflows/android.yml
+    with:
+      source_sha: ${{ needs.prepare.outputs.candidate }}
+    secrets:
+      CONDUIT_SIGNING_KEYSTORE: ${{ secrets.CONDUIT_SIGNING_KEYSTORE }}
+      CONDUIT_SIGNING_PASSWORD: ${{ secrets.CONDUIT_SIGNING_PASSWORD }}
+
+  finish:
+    needs: [prepare, build]
+    if: ${{ always() && needs.prepare.result == 'success' && needs.prepare.outputs.candidate != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+      BRANCH: ${{ needs.prepare.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Advance main to the verified commit
+        if: needs.build.result == 'success'
+        run: |
+          git fetch --no-tags origin "refs/heads/$BRANCH"
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+          git push origin "$CANDIDATE:refs/heads/main"
+          echo "Published Conduit commit $CANDIDATE. The signed APKs are attached to this run." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the temporary candidate branch
+        if: always()
+        run: git push --force-with-lease="refs/heads/$BRANCH:$CANDIDATE" origin ":refs/heads/$BRANCH"
