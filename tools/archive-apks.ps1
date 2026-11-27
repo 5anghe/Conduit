@@ -37,7 +37,10 @@ function Read-SignerDigest([string] $Apk) {
 }
 
 $expectedSigner = if ($PreviousApk) { Read-SignerDigest (Resolve-Path -LiteralPath $PreviousApk).Path } else { $SignerSha256 }
-$machines = [ordered] @{'arm64-v8a' = 'AArch64'; 'x86_64' = 'Advanced Micro Devices X86-64'}
+$architectures = [ordered]@{
+    'arm64-v8a' = @{ Machine = 'AArch64'; Edition = '手机平板版' }
+    'x86_64' = @{ Machine = 'Advanced Micro Devices X86-64'; Edition = '模拟器版' }
+}
 $requiredLibraries = @('libapp.so', 'libflutter.so', 'libconcord.so', 'libconcord_jni.so')
 $requiredAssets = @(
     'flutter_assets/NOTICES.Z',
@@ -49,7 +52,7 @@ $requiredAssets = @(
     'smali-dexlib2/LICENSE.txt',
     'snakeyaml-engine/LICENSE.txt'
 )
-$artifacts = foreach ($abi in $machines.Keys) {
+$artifacts = foreach ($abi in $architectures.Keys) {
     $output = @($metadata.elements | Where-Object { $_.filters.filterType -contains 'ABI' -and $_.filters.value -contains $abi })
     if ($output.Count -ne 1) { throw "Expected one release APK for $abi." }
     $apk = Join-Path $release $output[0].outputFile
@@ -90,7 +93,7 @@ $artifacts = foreach ($abi in $machines.Keys) {
             $segments = @($elf -match '^\s*LOAD\s+')
             if ($LASTEXITCODE -or !($elf -match '^\s*Type:\s+DYN\b') -or
                 !($elf -match '^\s*Class:\s+ELF64\b') -or !($elf -match '^\s*Data:.*little endian') -or
-                !($elf -match "^\s*Machine:\s+$([regex]::Escape($machines[$abi]))\s*$") -or !$segments) {
+                !($elf -match "^\s*Machine:\s+$([regex]::Escape($architectures[$abi].Machine))\s*$") -or !$segments) {
                 throw "Invalid shared library $($entry.FullName) in $apk."
             }
             foreach ($segment in $segments) {
@@ -126,12 +129,13 @@ $suffix = if ($Unsigned) { '-unsigned' } else { '' }
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $android "build/distributions/$version$suffix" }
 $directory = New-Item -ItemType Directory -Force -Path $OutputDirectory
 $checksums = foreach ($artifact in $artifacts) {
-    $name = "conduit-android-$version-$($artifact.Abi)$suffix.apk"
+    $name = "Conduit-$version-$($architectures[$artifact.Abi].Edition)-$($artifact.Abi)$suffix.apk"
     $destination = Join-Path $directory.FullName $name
     Copy-Item -LiteralPath $artifact.Path -Destination $destination
     $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $name"
 }
-Set-Content -LiteralPath (Join-Path $directory.FullName 'SHA256SUMS') -Value $checksums -Encoding utf8
+$checksumText = ($checksums -join "`n") + "`n"
+[IO.File]::WriteAllText((Join-Path $directory.FullName 'SHA256SUMS'), $checksumText)
 Write-Output "Archived both release APKs in $($directory.FullName)."
 if ($expectedSigner) { Write-Output "Signer SHA-256 $expectedSigner" }

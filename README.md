@@ -53,7 +53,7 @@ The Android host owns VPN startup and runs the VPN service in `:core`. The UI us
 
 Every six hours, **Sync Concord core** checks the `main` branch of `Vialibrex/concord`. Each new core update increments the Conduit patch version and Android version code. GitHub builds the core on a separate runner, signs and verifies both APKs, then advances Conduit's `main` to the exact commit it built. An unchanged core or a documentation-only change skips the build. A failed candidate leaves the last verified version on `main` for the next scheduled check. [Check now or download a signed core update](https://github.com/5anghe/Conduit/actions/workflows/sync-core.yml)
 
-Pushes to `main` and tags matching `v*` build and sign release APKs for arm64-v8a and x86_64 with the Conduit release key. The workflow verifies both APKs against the release certificate before uploading them. Open the **Build Android APKs** run and download its `conduit-android-signed-…` artifact for the two installable APKs and their `SHA256SUMS`.
+Pushes to `main` and tags matching `v*` build and sign release APKs for arm64-v8a and x86_64 with the Conduit release key. The workflow verifies both APKs against the release certificate before uploading them. Open the run summary and download the `.apk` for your device. Choose **手机平板版 (arm64-v8a)** for most Android phones and tablets, or **模拟器版 (x86_64)** for an x86_64 Android emulator or device. `SHA256SUMS` is a separate download for checking file integrity.
 
 The signing step uses two GitHub Actions secrets. `CONDUIT_SIGNING_KEYSTORE` contains the base64-encoded PKCS#12 keystore with alias `conduit`, and `CONDUIT_SIGNING_PASSWORD` unlocks it.
 
