@@ -4,6 +4,8 @@ param(
     [Parameter(ParameterSetName = 'Unsigned', Mandatory)][switch] $Unsigned,
     [Parameter(ParameterSetName = 'Signed')]
     [string] $PreviousApk,
+    [Parameter(ParameterSetName = 'PinnedSigner', Mandatory)]
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string] $SignerSha256,
     [string] $OutputDirectory
 )
 
@@ -34,7 +36,7 @@ function Read-SignerDigest([string] $Apk) {
     $digest[0].Matches[0].Groups[1].Value
 }
 
-$expectedSigner = if ($PreviousApk) { Read-SignerDigest (Resolve-Path -LiteralPath $PreviousApk).Path }
+$expectedSigner = if ($PreviousApk) { Read-SignerDigest (Resolve-Path -LiteralPath $PreviousApk).Path } else { $SignerSha256 }
 $machines = [ordered] @{'arm64-v8a' = 'AArch64'; 'x86_64' = 'Advanced Micro Devices X86-64'}
 $requiredLibraries = @('libapp.so', 'libflutter.so', 'libconcord.so', 'libconcord_jni.so')
 $requiredAssets = @(
@@ -55,7 +57,7 @@ $artifacts = foreach ($abi in $machines.Keys) {
         if (!$output[0].outputFile.EndsWith('-unsigned.apk')) { throw "Expected an unsigned Gradle output for $abi." }
     } else {
         $signerDigest = Read-SignerDigest $apk
-        if ($expectedSigner -and $signerDigest -cne $expectedSigner) { throw "Unexpected signer in $apk." }
+        if ($expectedSigner -and $signerDigest -ine $expectedSigner) { throw "Unexpected signer in $apk." }
         $expectedSigner = $signerDigest
     }
 

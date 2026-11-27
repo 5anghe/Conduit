@@ -72,16 +72,39 @@ jobs:
         if: ${{ !inputs.inputs_only }}
         run: ./gradlew --no-daemon :app:assembleRelease
 
-      - name: Verify and archive unsigned APKs
+      - name: Sign the release APKs
+        if: ${{ !inputs.inputs_only }}
+        env:
+          CONDUIT_SIGNING_KEYSTORE: ${{ secrets.CONDUIT_SIGNING_KEYSTORE }}
+          CONDUIT_SIGNING_PASSWORD: ${{ secrets.CONDUIT_SIGNING_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/conduit-signing.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "${CONDUIT_SIGNING_KEYSTORE:?Missing signing keystore}" | base64 --decode > "$keystore"
+          unset CONDUIT_SIGNING_KEYSTORE
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          for apk in app/build/outputs/apk/release/*-unsigned.apk; do
+            "$signer" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias conduit \
+              --ks-pass env:CONDUIT_SIGNING_PASSWORD --key-pass env:CONDUIT_SIGNING_PASSWORD \
+              --alignment-preserved true --v4-signing-enabled false "$apk"
+          done
+
+      - name: Verify the release certificate and archive both APKs
         if: ${{ !inputs.inputs_only }}
         shell: pwsh
-        run: ./tools/archive-apks.ps1 -Unsigned -OutputDirectory build/distributions/ci
+        run: >-
+          ./tools/archive-apks.ps1
+          -SignerSha256 '9bd3190b97cb201ee4612c6363d4a49a1185ad2d3bfe163cc760dda128f97ec3'
+          -OutputDirectory build/distributions/ci
 
       - name: Upload both APKs and SHA256SUMS
         if: ${{ !inputs.inputs_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: conduit-android-unsigned-${{ github.sha }}
+          name: conduit-android-signed-${{ github.sha }}
           path: build/distributions/ci/
           if-no-files-found: error
           compression-level: 0

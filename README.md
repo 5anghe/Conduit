@@ -51,6 +51,8 @@ The Android host owns VPN startup and runs the VPN service in `:core`. The UI us
 
 ## GitHub Actions
 
-Pushes to `main` and tags matching `v*` build unsigned release APKs for arm64-v8a and x86_64. In the **Build Android APKs** workflow, open the run and download its `conduit-android-unsigned-…` artifact. It contains both APKs and `SHA256SUMS`. Sign the APKs with the release keystore before distributing them.
+Pushes to `main` and tags matching `v*` build and sign release APKs for arm64-v8a and x86_64 with the Conduit release key. The workflow verifies both APKs against the release certificate before uploading them. Open the **Build Android APKs** run and download its `conduit-android-signed-…` artifact for the two installable APKs and their `SHA256SUMS`.
+
+The signing step uses two GitHub Actions secrets. `CONDUIT_SIGNING_KEYSTORE` contains the base64-encoded PKCS#12 keystore with alias `conduit`, and `CONDUIT_SIGNING_PASSWORD` unlocks it.
 
 **Run workflow** starts the same build on demand. Select **Verify dependencies and run Flutter tests only** for a shorter check of the toolchain, locked Flutter dependencies, tests and pinned core inputs. [Build Android APKs](https://github.com/5anghe/Conduit/actions/workflows/android.yml)
