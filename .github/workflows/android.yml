@@ -63,7 +63,8 @@ jobs:
         if: ${{ !inputs.inputs_only && steps.core.outputs.cache-hit != 'true' }}
         shell: pwsh
         run: |
-          rustup toolchain install 1.100.0 --profile minimal --target aarch64-linux-android --target x86_64-linux-android
+          # boring-sys reads rustfmt's output to identify the type of ERR_LIB_SSL.
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt --target aarch64-linux-android --target x86_64-linux-android
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tools/build-core.ps1 -SdkRoot $env:ANDROID_HOME -NdkRoot (Join-Path $env:ANDROID_HOME 'ndk/28.2.13676358')
 
