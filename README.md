@@ -2,7 +2,7 @@
 
 Conduit is an Android app powered by the Concord proxy core. Its Flutter UI uses Prism UI and includes components adapted from FlClash rs.
 
-Conduit 0.3.1 (version code 6) requires Android 8.0 (API 26) or later. The APKs for arm64-v8a and x86_64 both use `org.concord.android`. Install the APK for your device over versions 0.2.0 through 0.3.0 signed with the same key to retain your app data.
+Conduit 0.3.1 (version code 6) requires Android 8.0 (API 26) or later. The APKs for arm64-v8a and x86_64 both use `com.wanghe.conduit`. Android installs this package alongside earlier `org.concord.android` builds. To migrate, export your profiles from the old app and import them into the new one.
 
 ## Using Conduit
 
@@ -43,7 +43,7 @@ The archive script checks signatures, package metadata, 16 KiB ZIP alignment, EL
 
 The archive command above writes `conduit-android-0.3.1-arm64-v8a.apk`, `conduit-android-0.3.1-x86_64.apk` and `SHA256SUMS` to `build/distributions/local-rebuild/`.
 
-`-PconcordLocalSigning=true` uses the Gradle debug signing configuration. To update a prior build signed with the same key and retain its data, run `adb install -r <apk>` with the APK for the device ABI. The same debug keystore is required to reproduce the signing identity on another machine. Keep it private. For production, omit this Gradle property and sign the resulting unsigned APKs with your release key.
+`-PconcordLocalSigning=true` uses the Gradle debug signing configuration. To update a prior build with the same application ID and signing key and retain its data, run `adb install -r <apk>` with the APK for the device ABI. The same debug keystore is required to reproduce the signing identity on another machine. Keep it private. For production, omit this Gradle property and sign the resulting unsigned APKs with your release key.
 
 For a single-ABI development build, use `-PconcordAbis=arm64-v8a -Ptarget-platform=android-arm64` or `-PconcordAbis=x86_64 -Ptarget-platform=android-x64`. `:app:assembleDebug` uses Flutter's debug runtime for Dart diagnostics.
 
