@@ -1,0 +1,50 @@
+# Conduit
+
+Conduit is an Android app powered by the Concord proxy core. Its Flutter UI uses Prism UI and includes components adapted from FlClash rs.
+
+Conduit 0.3.1 (version code 6) requires Android 8.0 (API 26) or later. The APKs for arm64-v8a and x86_64 both use `org.concord.android`. Install the APK for your device over versions 0.2.0 through 0.3.0 signed with the same key to retain your app data.
+
+## Using Conduit
+
+- **VPN switch.** The blue button is a still circle when the VPN is off. When the VPN is on, its wavy outline rotates around a stationary pause icon. The switch has no visible on/off caption.
+- **Profiles.** The FlClash `rs`-style list accepts local files and subscription links. Refresh subscriptions individually or together and drag profiles to reorder them. Each card shows its source and marks the current profile. Tap another card to switch, or long-press a card to replace its contents from a file or export the saved original.
+- **Management panel.** When the VPN is running and its external controller is ready, tap the panel button on the home screen to open the bundled local panel in the system browser. Use it to change modes or select nodes. Android serves the page locally. The core does not host `external-ui`. [Controller compatibility](https://github.com/chen08209/concord/blob/382aeab430ba0e1b36334bea96a69831b6d5ea5e/docs/compatibility.md)
+- **Background.** The interface can release its process after about 15 seconds in the background while an active VPN keeps running. The app waits for system file selection or permission prompts and pending writes, and saves per-app proxy edits as drafts. Android may delay release if it freezes the interface process.
+
+## Build
+
+Use Flutter **3.50.1** (framework revision `ae9b586f34a8443573f82ef57c3bf914a908cbf7`, Dart 3.14.0), JDK 17, and PowerShell 7. Install Flutter outside this repository and set `FLUTTER_ROOT`, `JAVA_HOME` and `ANDROID_HOME` to the respective SDK directories. The Gradle wrapper uses Gradle 9.5.0 with Android Gradle Plugin 9.2.1.
+
+```sh
+sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+```
+
+Gradle builds the JNI adapter with CMake, compiles the Flutter UI in release AOT mode, and packages the two `libconcord.so` files from `app/src/main/jniLibs/`. The core build uses the official `chen08209/concord` commit `382aeab430ba0e1b36334bea96a69831b6d5ea5e`. The script verifies SHA-256 for the GitHub HTTPS source archive and the `cacert-2026-09-25.pem` bundle pinned by that commit's release workflow. Both downloads are cached under the checkout's Git-ignored `target/android-core/`. [Pinned source and CA bundle instructions](https://github.com/chen08209/concord/blob/382aeab430ba0e1b36334bea96a69831b6d5ea5e/.github/actions/ca-bundle/action.yml)
+
+From the repository root in PowerShell, run `./tools/build-core.ps1 -SourceOnly` to download and verify both inputs without invoking Cargo or requiring an Android SDK or NDK. On a fresh checkout, install Rust 1.100.0 with `aarch64-linux-android` and `x86_64-linux-android`, then run `./tools/build-core.ps1` before packaging. It builds with NDK 28.2.13676358 for Android API 24, uses a fresh Cargo target directory, and replaces the JNI libraries together after both pass validation. The script prints the path to a JSON record with the source and CA hashes and both the JNI library hash and the expected APK entry hash after stripping for each built ABI.
+
+Run the following from the repository root to build and archive local update APKs. Use the default two-ABI core build above when rebuilding the core for this package pair.
+
+```powershell
+$flutter = Join-Path $env:FLUTTER_ROOT $(if ($IsWindows) { 'bin/flutter.bat' } else { 'bin/flutter' })
+& $flutter precache --android
+Push-Location flutter
+& $flutter pub get --enforce-lockfile
+Pop-Location
+if ($IsWindows) {
+    ./gradlew.bat -PconcordLocalSigning=true '-Ptarget-platform=android-arm64,android-x64' :app:assembleRelease :app:lintRelease
+} else {
+    sh ./gradlew -PconcordLocalSigning=true '-Ptarget-platform=android-arm64,android-x64' :app:assembleRelease :app:lintRelease
+}
+./tools/archive-apks.ps1 -OutputDirectory build/distributions/local-rebuild
+```
+
+The archive script checks signatures, package metadata, 16 KiB ZIP alignment, ELF architecture and segment alignment, and bundled license files. It also checks that each packaged `libconcord.so` matches the corresponding `jniLibs` file after `llvm-strip --strip-unneeded`. Pass `-PreviousApk <path>` to require the same signing certificate as an existing APK.
+
+The archive command above writes `conduit-android-0.3.1-arm64-v8a.apk`, `conduit-android-0.3.1-x86_64.apk` and `SHA256SUMS` to `build/distributions/local-rebuild/`.
+
+`-PconcordLocalSigning=true` uses the Gradle debug signing configuration. To update a prior build signed with the same key and retain its data, run `adb install -r <apk>` with the APK for the device ABI. The same debug keystore is required to reproduce the signing identity on another machine. Keep it private. For production, omit this Gradle property and sign the resulting unsigned APKs with your release key.
+
+For a single-ABI development build, use `-PconcordAbis=arm64-v8a -Ptarget-platform=android-arm64` or `-PconcordAbis=x86_64 -Ptarget-platform=android-x64`. `:app:assembleDebug` uses Flutter's debug runtime for Dart diagnostics.
+
+The Android host owns VPN startup and runs the VPN service in `:core`. The UI uses the Flutter package in `flutter/`. See the upstream revisions, source links and notices in [third-party/SOURCES.md](third-party/SOURCES.md).

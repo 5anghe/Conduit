@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launch_window_background">#FFFFFF</color>
+
+    <style name="Theme.Concord" parent="@style/ConduitBaseTheme">
+        <item name="android:windowBackground">@drawable/ic_launch_window</item>
+    </style>
+
+    <style name="ConduitBaseTheme" parent="@style/UI_Light">
+        <item name="android:statusBarColor">#FFFFFF</item>
+        <item name="android:navigationBarColor">#151515</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

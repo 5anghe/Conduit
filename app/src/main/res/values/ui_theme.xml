@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="UI_Light" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:colorAccent">#151515</item>
+        <item name="android:colorControlNormal">#6E6E6E</item>
+        <item name="android:colorControlActivated">#151515</item>
+        <item name="android:colorControlHighlight">#22000000</item>
+        <item name="android:colorEdgeEffect">#6E6E6E</item>
+        <item name="android:alertDialogTheme">@style/UI_LightDialog</item>
+    </style>
+    <style name="UI_Dark" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#000000</item>
+        <item name="android:colorAccent">#FFFFFF</item>
+        <item name="android:colorControlNormal">#CCCCCC</item>
+        <item name="android:colorControlActivated">#FFFFFF</item>
+        <item name="android:colorControlHighlight">#44FFFFFF</item>
+        <item name="android:colorEdgeEffect">#CCCCCC</item>
+        <item name="android:alertDialogTheme">@style/UI_DarkDialog</item>
+    </style>
+    <style name="UI_LightDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#151515</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+    </style>
+    <style name="UI_DarkDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#FFFFFF</item>
+        <item name="android:colorBackground">#000000</item>
+    </style>
+</resources>

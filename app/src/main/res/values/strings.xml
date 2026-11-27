@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Conduit</string>
+    <string name="tile_toggle_failed">无法切换 VPN，请打开 %1$s 重试</string>
+    <string name="return_to_app">请先返回 %1$s 界面</string>
+    <string name="vpn_permission_required">请先在 %1$s 中授予系统 VPN 权限</string>
+    <string name="profile_export_warning">配置原文可能包含密码、密钥或订阅凭据。%1$s 只会写入你在系统文件选择器中指定的位置。</string>
+    <item name="ic_tile" type="drawable">@drawable/ic_notification</item>
+</resources>

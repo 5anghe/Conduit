@@ -1,0 +1,12 @@
+.gradle/
+.kotlin/
+.idea/
+.cxx/
+.dart_tool/
+.flutter-plugins-dependencies
+build/
+/target/
+local.properties
+*.iml
+/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+/app/src/main/jniLibs/*/libconcord.so

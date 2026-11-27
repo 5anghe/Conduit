@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Conduit</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script src="/panel.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Conduit 管理面板</h1>
+      <button id="refresh" type="button" hidden>刷新状态</button>
+    </header>
+    <p id="status" role="status">请从 Conduit 首页打开本机面板。</p>
+    <noscript><p>请启用 JavaScript 后从 Conduit 首页重新打开。</p></noscript>
+    <div id="controls" hidden>
+      <section aria-labelledby="mode-title">
+        <h2 id="mode-title">出站模式</h2>
+        <form id="mode" method="post" action="/mode" aria-labelledby="mode-title">
+          <div class="field">
+            <label for="mode-value">模式</label>
+            <select id="mode-value" name="mode" required>
+              <option value="rule">规则</option>
+              <option value="direct">直连</option>
+              <option value="global">全局</option>
+            </select>
+          </div>
+          <button type="submit">应用模式</button>
+        </form>
+      </section>
+      <section aria-labelledby="groups-title">
+        <h2 id="groups-title">策略组</h2>
+        <div id="groups"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

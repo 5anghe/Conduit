@@ -1,0 +1,19 @@
+name: concord_android
+publish_to: none
+version: 0.3.1+6
+
+environment:
+  sdk: '>=3.13.2 <4.0.0'
+  flutter: '>=3.50.1'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  prism_ui:
+    git:
+      url: https://github.com/chen08209/prism_ui.git
+      ref: cae9a43572bddb9b20b9350ef7fde3f434a758c7
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
