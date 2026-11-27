@@ -41,7 +41,7 @@ if ($IsWindows) {
 
 The archive script checks signatures, package metadata, 16 KiB ZIP alignment, ELF architecture and segment alignment, and bundled license files. It also checks that each packaged `libconcord.so` matches the corresponding `jniLibs` file after `llvm-strip --strip-unneeded`. Pass `-PreviousApk <path>` to require the same signing certificate as an existing APK.
 
-The archive command writes an APK for each ABI and `SHA256SUMS` to `build/distributions/local-rebuild/`. The APK filenames include the release version from `flutter/pubspec.yaml`.
+The archive command writes `arm64-v8a.apk`, `x86_64.apk` and `SHA256SUMS` to `build/distributions/local-rebuild/`.
 
 `-PconcordLocalSigning=true` uses the Gradle debug signing configuration. To update a prior build with the same application ID and signing key and retain its data, run `adb install -r <apk>` with the APK for the device ABI. The same debug keystore is required to reproduce the signing identity on another machine. Keep it private. For production, omit this Gradle property and sign the resulting unsigned APKs with your release key.
 
@@ -53,7 +53,7 @@ The Android host owns VPN startup and runs the VPN service in `:core`. The UI us
 
 Every six hours, **Sync Concord core** checks the `main` branch of `Vialibrex/concord`. Each new core update increments the Conduit patch version and Android version code. GitHub builds the core on a separate runner, signs and verifies both APKs, then advances Conduit's `main` to the exact commit it built. An unchanged core or a documentation-only change skips the build. A failed candidate leaves the last verified version on `main` for the next scheduled check. [Check now or download a signed core update](https://github.com/5anghe/Conduit/actions/workflows/sync-core.yml)
 
-Pushes to `main` and tags matching `v*` build and sign release APKs for arm64-v8a and x86_64 with the Conduit release key. The workflow verifies both APKs against the release certificate before uploading them. Open the run summary and download the `.apk` for your device. Choose **手机平板版 (arm64-v8a)** for most Android phones and tablets, or **模拟器版 (x86_64)** for an x86_64 Android emulator or device. `SHA256SUMS` is a separate download for checking file integrity.
+Pushes to `main` and tags matching `v*` build and sign release APKs for arm64-v8a and x86_64 with the Conduit release key. The workflow verifies both APKs against the release certificate before uploading them. Open the run summary and download the `.apk` for your device. Choose `arm64-v8a.apk` for most Android phones and tablets, or `x86_64.apk` for an x86_64 Android emulator or device. `SHA256SUMS` is a separate download for checking file integrity.
 
 The signing step uses two GitHub Actions secrets. `CONDUIT_SIGNING_KEYSTORE` contains the base64-encoded PKCS#12 keystore with alias `conduit`, and `CONDUIT_SIGNING_PASSWORD` unlocks it.
 
