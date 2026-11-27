@@ -1,6 +1,8 @@
 #Requires -Version 7.0
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Signed')]
 param(
+    [Parameter(ParameterSetName = 'Unsigned', Mandatory)][switch] $Unsigned,
+    [Parameter(ParameterSetName = 'Signed')]
     [string] $PreviousApk,
     [string] $OutputDirectory
 )
@@ -49,14 +51,18 @@ $artifacts = foreach ($abi in $machines.Keys) {
     $output = @($metadata.elements | Where-Object { $_.filters.filterType -contains 'ABI' -and $_.filters.value -contains $abi })
     if ($output.Count -ne 1) { throw "Expected one release APK for $abi." }
     $apk = Join-Path $release $output[0].outputFile
-    $signerDigest = Read-SignerDigest $apk
-    if ($expectedSigner -and $signerDigest -cne $expectedSigner) { throw "Unexpected signer in $apk." }
-    $expectedSigner = $signerDigest
+    if ($Unsigned) {
+        if (!$output[0].outputFile.EndsWith('-unsigned.apk')) { throw "Expected an unsigned Gradle output for $abi." }
+    } else {
+        $signerDigest = Read-SignerDigest $apk
+        if ($expectedSigner -and $signerDigest -cne $expectedSigner) { throw "Unexpected signer in $apk." }
+        $expectedSigner = $signerDigest
+    }
 
     & $zipalign -c -P 16 4 $apk
     if ($LASTEXITCODE) { throw "16 KiB ZIP alignment failed for $apk." }
     $badging = & $aapt dump badging $apk
-    $package = "package: name='org.concord.android' versionCode='$($output[0].versionCode)' versionName='$($output[0].versionName)'"
+    $package = "package: name='$($metadata.applicationId)' versionCode='$($output[0].versionCode)' versionName='$($output[0].versionName)'"
     if ($LASTEXITCODE -or !($badging | Where-Object { $_.StartsWith($package) }) -or
         "native-code: '$abi'" -cnotin $badging -or 'application-debuggable' -in $badging -or
         "minSdkVersion:'26'" -cnotin $badging -or "targetSdkVersion:'36'" -cnotin $badging) {
@@ -114,14 +120,16 @@ if ($artifacts[0].Version -cne $artifacts[1].Version -or $artifacts[0].Code -ne 
     throw 'The release APK versions differ.'
 }
 $version = $artifacts[0].Version
-if (!$OutputDirectory) { $OutputDirectory = Join-Path $android "build/distributions/$version" }
+$suffix = if ($Unsigned) { '-unsigned' } else { '' }
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $android "build/distributions/$version$suffix" }
 $directory = New-Item -ItemType Directory -Force -Path $OutputDirectory
 $checksums = foreach ($artifact in $artifacts) {
-    $name = "conduit-android-$version-$($artifact.Abi).apk"
+    $name = "conduit-android-$version-$($artifact.Abi)$suffix.apk"
     $destination = Join-Path $directory.FullName $name
     Copy-Item -LiteralPath $artifact.Path -Destination $destination
     $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $name"
 }
 Set-Content -LiteralPath (Join-Path $directory.FullName 'SHA256SUMS') -Value $checksums -Encoding utf8
-Write-Output "Archived both release APKs in $($directory.FullName). Signer SHA-256 $expectedSigner"
+Write-Output "Archived both release APKs in $($directory.FullName)."
+if ($expectedSigner) { Write-Output "Signer SHA-256 $expectedSigner" }
