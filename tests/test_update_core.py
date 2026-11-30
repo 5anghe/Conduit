@@ -21,10 +21,10 @@ BASE = "1" * 40
 HEAD = "2" * 40
 CA_HASH = "abc12345" * 8
 CA_NAME = "cacert-2026-10-22.pem"
-API = "https://api.github.com/repos/Vialibrex/concord"
+API = "https://api.github.com/repos/concord-net/concord"
 REF = f"{API}/git/ref/heads/main"
 COMPARE = f"{API}/compare/{BASE}...{HEAD}?per_page=1"
-SOURCE = f"https://codeload.github.com/Vialibrex/concord/tar.gz/{HEAD}"
+SOURCE = f"https://codeload.github.com/concord-net/concord/tar.gz/{HEAD}"
 CA_PATH = ".github/actions/ca-bundle/action.yml"
 PIN = {
     "revision": BASE,

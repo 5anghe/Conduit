@@ -18,7 +18,7 @@ from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REPOSITORY = "Vialibrex/concord"
+REPOSITORY = "concord-net/concord"
 CA_ACTION = ".github/actions/ca-bundle/action.yml"
 TOOLCHAIN = "rust-toolchain.toml"
 NUMBER = r"(?:0|[1-9][0-9]*)"

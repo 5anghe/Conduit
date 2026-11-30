@@ -8,7 +8,7 @@ Conduit requires Android 8.0 (API 26) or later. The APKs for arm64-v8a and x86_6
 
 - **VPN switch.** The blue button is a still circle when the VPN is off. When the VPN is on, its wavy outline rotates around a stationary pause icon. The switch has no visible on/off caption.
 - **Profiles.** The FlClash `rs`-style list accepts local files and subscription links. Refresh subscriptions individually or together and drag profiles to reorder them. Each card shows its source and marks the current profile. Tap another card to switch, or long-press a card to replace its contents from a file or export the saved original.
-- **External controller.** Open your preferred Clash-compatible dashboard in a browser and connect it to the address and port set by `external-controller` in your active profile. Enter the profile's `secret` if configured. For a controller bound to `0.0.0.0`, use `127.0.0.1` on the phone. [Controller compatibility](https://github.com/Vialibrex/concord/blob/main/docs/compatibility.md)
+- **External controller.** Open your preferred Clash-compatible dashboard in a browser and connect it to the address and port set by `external-controller` in your active profile. Enter the profile's `secret` if configured. For a controller bound to `0.0.0.0`, use `127.0.0.1` on the phone. [Controller compatibility](https://github.com/concord-net/concord/blob/main/docs/compatibility.md)
 - **Background.** The interface can release its process after about 15 seconds in the background while an active VPN keeps running. The app waits for system file selection or permission prompts and pending writes, and saves per-app proxy edits as drafts. Android may delay release if it freezes the interface process.
 
 ## Build
@@ -19,7 +19,7 @@ Use Flutter **3.50.1** (framework revision `ae9b586f34a8443573f82ef57c3bf914a908
 sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
 ```
 
-Gradle builds the JNI adapter with CMake, compiles the Flutter UI in release AOT mode, and packages the two `libconcord.so` files from `app/src/main/jniLibs/`. The core lock records the exact `Vialibrex/concord` commit, Rust toolchain, source archive hash, and CA bundle name and hash. The build verifies both downloads and caches them in `target/android-core/`. [Core lock](core.lock.json)
+Gradle builds the JNI adapter with CMake, compiles the Flutter UI in release AOT mode, and packages the two `libconcord.so` files from `app/src/main/jniLibs/`. The core lock records the exact `concord-net/concord` commit, Rust toolchain, source archive hash, and CA bundle name and hash. The build verifies both downloads and caches them in `target/android-core/`. [Core lock](core.lock.json)
 
 From the repository root in PowerShell, run `./tools/build-core.ps1 -SourceOnly` to download and verify both inputs without invoking Cargo or requiring an Android SDK or NDK. On a fresh checkout, install the Rust toolchain from the core lock with the `rustfmt` component and the `aarch64-linux-android` and `x86_64-linux-android` targets, then run `./tools/build-core.ps1` before packaging. It builds with NDK 28.2.13676358 for Android API 24, uses a fresh Cargo target directory, and replaces the JNI libraries together after both pass validation. The script prints the path to a JSON record with the source and CA hashes and both the JNI library hash and the expected APK entry hash after stripping for each built ABI.
 
@@ -51,7 +51,7 @@ The Android host owns VPN startup and runs the VPN service in `:core`. The UI us
 
 ## GitHub Actions
 
-Every six hours, **Sync Concord core** checks the `main` branch of `Vialibrex/concord`. Each new core update increments the Conduit patch version and Android version code. GitHub builds the core on a separate runner, signs and verifies both APKs, then advances Conduit's `main` to the exact commit it built. An unchanged core or a documentation-only change skips the build. A failed candidate leaves the last verified version on `main` for the next scheduled check. [Check now or download a signed core update](https://github.com/5anghe/Conduit/actions/workflows/sync-core.yml)
+Every six hours, **Sync Concord core** checks the `main` branch of `concord-net/concord`. Each new core update increments the Conduit patch version and Android version code. GitHub builds the core on a separate runner, signs and verifies both APKs, then advances Conduit's `main` to the exact commit it built. An unchanged core or a documentation-only change skips the build. A failed candidate leaves the last verified version on `main` for the next scheduled check. [Check now or download a signed core update](https://github.com/5anghe/Conduit/actions/workflows/sync-core.yml)
 
 Pushes to `main` and tags matching `v*` build and sign release APKs for arm64-v8a and x86_64 with the Conduit release key. The workflow verifies both APKs against the release certificate before uploading them. Open the run summary and download the `.apk` for your device. Choose `arm64-v8a.apk` for most Android phones and tablets, or `x86_64.apk` for an x86_64 Android emulator or device. `SHA256SUMS` is a separate download for checking file integrity.
 

@@ -48,7 +48,7 @@ jobs:
           git push origin "HEAD:refs/heads/$branch"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
-          echo "Building [Concord ${revision:0:12}](https://github.com/Vialibrex/concord/commit/$revision)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Building [Concord ${revision:0:12}](https://github.com/concord-net/concord/commit/$revision)." >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: prepare

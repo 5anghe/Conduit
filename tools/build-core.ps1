@@ -21,7 +21,7 @@ if ($rustChannel -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Rust toolchain i
 if ($revision -cnotmatch '^[0-9a-f]{40}$' -or $caName -cnotmatch '^cacert-\d{4}-\d{2}-\d{2}\.pem$') {
     throw 'Invalid Concord revision or CA bundle name in core.lock.json.'
 }
-$sourceUrl = "https://codeload.github.com/Vialibrex/concord/tar.gz/$revision"
+$sourceUrl = "https://codeload.github.com/concord-net/concord/tar.gz/$revision"
 $caUrl = "https://curl.se/ca/$caName"
 $cacheRoot = Join-Path $repo 'target/android-core'
 $cache = Join-Path $cacheRoot $revision
@@ -67,7 +67,7 @@ try {
     $sourceArchive = Join-Path $cache 'concord.tar.gz'
     $caBundle = Join-Path $cache $caName
     $provenance = [ordered]@{
-        repository = 'https://github.com/Vialibrex/concord'
+        repository = 'https://github.com/concord-net/concord'
         commit = $revision
         rustToolchain = $rustChannel
         source = Get-VerifiedInput $sourceUrl $sourceArchive $pin.sourceSha256
