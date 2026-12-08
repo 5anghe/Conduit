@@ -107,11 +107,19 @@ def irrelevant(path):
 def changes_core(base, head):
     # The first page includes files for the whole comparison, even with one commit per page.
     comparison = api(f"compare/{base}...{head}?per_page=1")
-    if comparison["status"] != "ahead" or comparison["merge_base_commit"]["sha"] != base:
-        raise ValueError(f"{base} to {head} is not a fast-forward")
+    status = comparison["status"]
+    merge_base = checked("revision", comparison["merge_base_commit"]["sha"])
     ahead, behind = comparison["ahead_by"], comparison["behind_by"]
-    if (comparison["base_commit"]["sha"] != base or type(ahead) is not int or ahead < 1
-            or type(behind) is not int or behind != 0):
+    if (comparison["base_commit"]["sha"] != base or type(ahead) is not int or ahead < 0
+            or type(behind) is not int or behind < 0):
+        raise ValueError("Inconsistent GitHub comparison ancestry")
+    if status == "behind" and ahead == 0 and behind > 0 and merge_base == head:
+        raise ValueError(f"Upstream {head} is behind the pinned revision {base}")
+    if status == "diverged" and ahead > 0 and behind > 0 and merge_base not in (base, head):
+        # GitHub lists changes from the merge base, which hides files dropped from the pinned history.
+        print(f"Upstream history diverged from {base}. Building {head} for verification.")
+        return True
+    if status != "ahead" or ahead == 0 or behind != 0 or merge_base != base:
         raise ValueError("Inconsistent GitHub comparison ancestry")
 
     files = comparison.get("files", [])

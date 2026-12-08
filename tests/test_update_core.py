@@ -185,6 +185,17 @@ class UpdateCoreTests(unittest.TestCase):
         self.unchanged(0)
         self.assertEqual([url for url, _ in self.requests], [REF, COMPARE])
 
+    def test_diverged_history_builds_even_if_merge_base_diff_only_shows_docs(self):
+        self.comparison(
+            status="diverged", behind_by=148, merge_base_commit={"sha": "3" * 40},
+            files=[{"filename": "docs/guide.md", "status": "modified"}],
+        )
+        self.reply(SOURCE, archive())
+        output = self.run_update(0)
+        self.assertIn("Upstream history diverged", output)
+        self.assertEqual(json.loads(self.lock.read_bytes())["revision"], HEAD)
+        self.assertEqual(self.pubspec.read_bytes(), PUBSPEC.replace(b"0.3.1+6", b"0.3.2+7", 1))
+
     def test_incomplete_evidence_and_build_paths_trigger_updates(self):
         docs = {"status": "modified", "filename": "docs/guide.md"}
         cases = {
@@ -204,8 +215,15 @@ class UpdateCoreTests(unittest.TestCase):
                 self.run_update(0)
                 self.assertEqual(json.loads(self.lock.read_bytes())["revision"], HEAD)
 
-    def test_non_fast_forward_and_inconsistent_comparisons_fail(self):
-        for fields in ({"status": "behind"}, {"status": "diverged"}, {"status": "identical"},
+    def test_rollback_preserves_the_pinned_revision(self):
+        self.comparison(status="behind", ahead_by=0, behind_by=1, merge_base_commit={"sha": HEAD})
+        self.assertIn("is behind the pinned revision", self.unchanged(1))
+
+    def test_inconsistent_comparisons_fail(self):
+        for fields in ({"status": "diverged", "merge_base_commit": {"sha": "3" * 40}},
+                       {"status": "diverged", "behind_by": 1, "merge_base_commit": {"sha": HEAD}},
+                       {"status": "diverged", "behind_by": 1, "merge_base_commit": {"sha": "invalid"}},
+                       {"status": "identical"},
                        {"merge_base_commit": {"sha": HEAD}}, {"base_commit": {"sha": HEAD}},
                        {"behind_by": 1}, {"ahead_by": 0}, {"files": "unexpected"}):
             with self.subTest(fields):
