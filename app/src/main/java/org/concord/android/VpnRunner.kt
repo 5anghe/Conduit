@@ -73,6 +73,10 @@ class VpnRunner : VpnService() {
     private var since = 0L
     private var message = ""
     private val resourcePages = ResourcePages()
+    private val proxyPage = ProxyPage()
+    private val systemProxyEnabled: Boolean
+        get() = VpnSystemProxy.supported && prefs.getBoolean(SYSTEM_PROXY_PREF, true)
+    private var systemProxyReason: String? = null
     @Volatile private var offlineResourceCommand = false
     private var engineFaults = JSONArray()
     private var attemptedRefresh: Long? = null
@@ -133,6 +137,7 @@ class VpnRunner : VpnService() {
         refreshTile()
         main.removeCallbacks(refresh)
         observers.clear()
+        proxyPage.close()
         closeForeground()
         if (!retiring) {
             worker.execute {
@@ -159,7 +164,10 @@ class VpnRunner : VpnService() {
                 lastState?.let { send(client, it.toString()) }
                 refreshNotification()
             }
-            VpnIpc.UNOBSERVE -> observers.remove(client.binder)
+            VpnIpc.UNOBSERVE -> {
+                observers.remove(client.binder)
+                proxyPage.detach(client.binder)
+            }
             VpnIpc.STOP_REQUEST -> stopRequested()
             VpnIpc.COPY_CONTROLLER_SECRET -> requestControllerSecret(client, msg.arg1, msg.arg2)
             VpnIpc.DRAIN -> drain(client, msg.arg1)
@@ -168,6 +176,7 @@ class VpnRunner : VpnService() {
                 val action = msg.data.getString("action")
                 val args = runCatching { JSONObject(msg.data.getString("args") ?: "{}") }.getOrNull()
                 when {
+                    action == "proxyVisibility" && args != null -> replyCommand(client, id, proxyPage.visibility(client.binder, args))
                     action.isNullOrBlank() || args == null -> replyCommand(client, id, "无效的配置操作")
                     action == "previewScope" && id == 0 -> submit { previewScope(client, args.optString("uri")) }
                     else -> submit { executeCommand(client, id, action, args) }
@@ -180,10 +189,22 @@ class VpnRunner : VpnService() {
     private fun executeCommand(client: Messenger, id: Int, action: String, args: JSONObject) {
         var json: String? = null
         val error = try {
-            if (action == "resourcesPage") {
-                json = resourcesPage(args).toString()
-                null
-            } else command(action, args)
+            when (action) {
+                "resourcesPage" -> {
+                    json = resourcesPage(args).toString()
+                    null
+                }
+                "setSystemProxy" -> setSystemProxy(args)
+                in ProxyPage.commands -> {
+                    val core = rpc?.takeIf { proxyPageAvailable() }
+                    json = proxyPage.command(
+                        client.binder, action, args, core, profiles.summary().optString("mode"),
+                        { session -> profiles.syncSnapshot(session.call("config.general")) },
+                    ).toString()
+                    null
+                }
+                else -> command(action, args)
+            }
         } catch (e: Exception) {
             failure(e, "无法完成配置操作")
         } catch (_: LinkageError) {
@@ -198,6 +219,7 @@ class VpnRunner : VpnService() {
             client.send(VpnIpc.commandResult(id, error, json))
         } catch (_: RemoteException) {
             observers.remove(client.binder)
+            proxyPage.detach(client.binder)
         }
     }
 
@@ -303,7 +325,7 @@ class VpnRunner : VpnService() {
             val general = syncSnapshot(core)
             val next = VpnTun.plan(config, general.optBoolean("ipv6", true), packageManager)
             if (requested !== turn) return
-            install(core, next)
+            installWithSystemProxy(core, next, general, startListeners = true)
             if (requested !== turn) return
             since = System.currentTimeMillis()
             phase = "running"
@@ -334,7 +356,12 @@ class VpnRunner : VpnService() {
             engineWatch = core.watch("engine.state", JSONObject()) { data ->
                 dispatchCore {
                     if (rpc === core && effective != null) {
-                        engineFaults = data.optJSONArray("faults") ?: JSONArray()
+                        val faults = data.optJSONArray("faults") ?: JSONArray()
+                        val proxyFaultsChanged = VpnSystemProxy.listenerFaults(faults) != VpnSystemProxy.listenerFaults(engineFaults)
+                        engineFaults = faults
+                        if (proxyFaultsChanged && systemProxyEnabled && plan != null && phase == "running") {
+                            applyGeneral(core, core.call("config.general"))
+                        }
                         publish()
                     }
                 }
@@ -402,6 +429,7 @@ class VpnRunner : VpnService() {
         if (data.optBoolean("resync")) {
             subscribeEvents(core)
             if (effective != null) {
+                proxyPage.invalidate()
                 applyGeneral(core, syncSnapshot(core))
                 profiles.resyncResources()
                 readResources(core)
@@ -415,11 +443,16 @@ class VpnRunner : VpnService() {
                 val next = data.getLong("seq")
                 if (next <= seq) return
                 val change = data.getJSONObject("change")
-                if (change.optString("type") == "applied") applyGeneral(core, syncSnapshot(core))
-                else {
+                if (change.optString("type") == "applied") {
+                    proxyPage.invalidate()
+                    applyGeneral(core, syncSnapshot(core))
+                } else {
                     profiles.onCoreState(data)
                     seq = next
-                    applyGeneral(core, change)
+                    if (change.has("ipv6") || change.has("mixedPort") || change.has("allowLan") ||
+                        change.has("authentication")) {
+                        applyGeneral(core, syncSnapshot(core))
+                    }
                 }
             }
             "resourceUpdate" -> {
@@ -439,20 +472,109 @@ class VpnRunner : VpnService() {
     private fun applyGeneral(core: CoreRpc, general: JSONObject) {
         val current = plan ?: return
         val config = effective ?: return
-        if (!general.has("ipv6")) return
-        val ipv6 = general.getBoolean("ipv6")
+        val ipv6 = general.optBoolean("ipv6", true)
         val previousIpv6 = current.settings.addresses.any { it.ip.address.size == 16 }
-        if (ipv6 == previousIpv6) return
+        if (ipv6 == previousIpv6 && !systemProxyEnabled && current.settings.httpProxyPort == null) return
         try {
-            install(core, VpnTun.plan(config, ipv6, packageManager))
-            phase = "running"
-        } catch (_: Exception) {
-            core.call("config.patch", JSONObject().put("ipv6", previousIpv6))
-            install(core, current)
-            syncSnapshot(core)
-            phase = "running"
-            message = "无法修改 VPN 的 IPv6 设置，已恢复原设置"
+            val next = if (ipv6 == previousIpv6) current else VpnTun.plan(config, ipv6, packageManager)
+            installWithSystemProxy(core, next, general)
+        } catch (e: Exception) {
+            if (ipv6 != previousIpv6) {
+                core.call("config.patch", JSONObject().put("ipv6", previousIpv6))
+                installWithSystemProxy(core, current, syncSnapshot(core), announce = false)
+                message = "无法修改 VPN 的 IPv6 设置，已恢复原设置"
+            } else {
+                recoverProxyChange(core, current)
+                systemProxyReason = "无法更新 Android VPN 的系统代理"
+            }
         }
+        phase = "running"
+    }
+
+    private fun installWithSystemProxy(
+        core: CoreRpc,
+        base: VpnTun.Plan,
+        general: JSONObject,
+        enabled: Boolean = systemProxyEnabled,
+        startListeners: Boolean = false,
+        announce: Boolean = true,
+    ) {
+        val endpoint = if (enabled) VpnSystemProxy.select(core, general, startListeners)
+            else VpnSystemProxy.Endpoint()
+        val port = endpoint.port
+        if (port != null) {
+            try {
+                install(core, base.withHttpProxy(port), announce)
+                systemProxyReason = null
+                return
+            } catch (_: Exception) {
+                install(core, base.withHttpProxy(null), announce)
+                systemProxyReason = "Android 未能应用系统代理，VPN 已继续运行"
+                return
+            }
+        }
+        install(core, base.withHttpProxy(null), announce)
+        systemProxyReason = endpoint.reason
+    }
+
+    private fun recoverProxyChange(core: CoreRpc, previous: VpnTun.Plan) {
+        try {
+            install(core, previous, announce = false)
+        } catch (_: Exception) {
+            install(core, previous.withHttpProxy(null), announce = false)
+        }
+    }
+
+    @SuppressLint("ApplySharedPref") // The offline preference must survive core process exit.
+    private fun setSystemProxy(args: JSONObject): String? {
+        if (!VpnSystemProxy.supported) return "Android 10 以下不支持 VPN 系统代理"
+        val enabled = args.opt("enabled") as? Boolean ?: return "无效的系统代理设置"
+        val before = systemProxyEnabled
+        val previousReason = systemProxyReason
+        val turn = requested
+        val current = plan?.takeIf { turn.running && phase == "running" }
+        val core = rpc
+        try {
+            if (current != null && core != null) {
+                if (enabled || before) {
+                    val general = if (enabled) core.call("config.general") else JSONObject()
+                    installWithSystemProxy(core, current, general, enabled = enabled)
+                }
+                phase = "running"
+            }
+            if (enabled != before && !prefs.edit().putBoolean(SYSTEM_PROXY_PREF, enabled).commit()) {
+                prefs.edit().putBoolean(SYSTEM_PROXY_PREF, before).commit()
+                throw IllegalStateException("无法保存系统代理设置")
+            }
+        } catch (e: Exception) {
+            if (current != null && core != null) {
+                try {
+                    recoverProxyChange(core, current)
+                    phase = "running"
+                    systemProxyReason = if (plan == current) previousReason else "VPN 已恢复，无法恢复原系统代理"
+                } catch (_: Exception) {
+                    terminal(turn, "无法恢复原 VPN 接口")
+                    return "无法恢复原 VPN 接口"
+                }
+            }
+            publish()
+            return failure(e, "无法更新 Android VPN 的系统代理")
+        }
+        publish()
+        return null
+    }
+
+    private fun systemProxyState(): JSONObject {
+        val enabled = systemProxyEnabled
+        val running = requested.running && phase == "running" && profileTransition == null
+        val reason = when {
+            !VpnSystemProxy.supported -> "Android 10 以下不支持 VPN 系统代理"
+            running && enabled -> systemProxyReason
+            else -> null
+        }
+        val port = plan?.settings?.httpProxyPort?.takeIf { running && enabled && reason == null }
+        return JSONObject().put("supported", VpnSystemProxy.supported).put("enabled", enabled)
+            .put("active", port != null).put("port", port ?: JSONObject.NULL).put("reason", reason ?: JSONObject.NULL)
     }
 
     private fun install(core: CoreRpc, next: VpnTun.Plan, announce: Boolean = true) {
@@ -524,7 +646,8 @@ class VpnRunner : VpnService() {
             val previous = profileTransition
             if (previous != null && requested.running) {
                 try {
-                    install(checkNotNull(rpc), previous, announce = false)
+                    val core = checkNotNull(rpc)
+                    installWithSystemProxy(core, previous, syncSnapshot(core), startListeners = true, announce = false)
                     profileTransition = null
                 } catch (_: Exception) {
                     return holdProfileError("无法恢复原 VPN 接口")
@@ -588,6 +711,7 @@ class VpnRunner : VpnService() {
                         client.send(Message.obtain(null, VpnIpc.DRAINED, id, 0))
                     } catch (_: RemoteException) {
                         observers.remove(client.binder)
+                        proxyPage.detach(client.binder)
                     }
                 }
             }
@@ -618,11 +742,14 @@ class VpnRunner : VpnService() {
             client.send(reply)
         } catch (_: RemoteException) {
             observers.remove(client.binder)
+            proxyPage.detach(client.binder)
         }
     }
 
     private fun pauseProfileForwarding(core: CoreRpc) {
+        proxyPage.invalidate()
         profileTransition = checkNotNull(plan)
+        publish()
         try {
             core.call("tun.stop")
         } catch (_: Exception) {
@@ -632,7 +759,7 @@ class VpnRunner : VpnService() {
 
     private fun holdProfileError(error: String): String {
         runCatching { rpc?.call("tun.stop") }
-        runCatching { profileTransition?.let(::establishDevice) }
+        runCatching { profileTransition?.withHttpProxy(null)?.let(::establishDevice) }
         profiles.abandonChange()
         effective = null
         profileRecoveryBlocked = true
@@ -648,19 +775,19 @@ class VpnRunner : VpnService() {
         val appliedSeq = try {
             val general = core.call("config.general")
             val nextSeq = general.getLong("seq")
-            install(core, VpnTun.plan(changed, general.optBoolean("ipv6", true), packageManager), announce = false)
+            val next = VpnTun.plan(changed, general.optBoolean("ipv6", true), packageManager)
+            installWithSystemProxy(core, next, general, startListeners = profileTransition != null, announce = false)
             profiles.finishChange(core, true)
             nextSeq
         } catch (e: Exception) {
             try {
                 if (profileTransition != null) {
                     core.call("tun.stop")
-                    establishDevice(previous)
+                    establishDevice(previous.withHttpProxy(null))
                 }
                 val restored = checkNotNull(profiles.finishChange(core, false))
-                install(core, previous, announce = false)
+                installWithSystemProxy(core, previous, syncSnapshot(core), startListeners = profileTransition != null, announce = false)
                 effective = restored
-                syncSnapshot(core)
                 profileTransition = null
                 phase = "running"
                 message = failure(e, "无法更新 VPN 接口，已恢复原配置")
@@ -712,6 +839,8 @@ class VpnRunner : VpnService() {
     }
 
     private fun stopForwarding(persist: Boolean = true) {
+        proxyPage.invalidate()
+        systemProxyReason = null
         val core = rpc
         trafficTag = null
         runCatching { trafficWatch?.close() }
@@ -735,6 +864,7 @@ class VpnRunner : VpnService() {
     }
 
     private fun closeSession() {
+        proxyPage.invalidate()
         sessionTag = null
         runCatching { eventWatch?.close() }
         runCatching { engineWatch?.close() }
@@ -806,6 +936,9 @@ class VpnRunner : VpnService() {
 
     private fun alwaysOn(): Boolean = if (Build.VERSION.SDK_INT >= 29) isAlwaysOn else systemStarted
 
+    private fun proxyPageAvailable() = requested.running && phase == "running" &&
+        rpc != null && plan != null && effective != null && profileTransition == null
+
     private fun publish() {
         val state = runCatching { profiles.summary() }.getOrElse { JSONObject().put("hasProfile", false) }
         val warnings = warningStrings(state.optJSONArray("warnings"))
@@ -816,6 +949,8 @@ class VpnRunner : VpnService() {
         val resources = resourcePages.first(state.profileText("profileId"), state.optJSONArray("resources") ?: JSONArray())
         state.put("running", phase == "running" || profileRecoveryBlocked).put("phase", phase).put("message", message)
             .put("warnings", JSONArray(warnings)).put("since", since)
+        state.put("systemProxy", systemProxyState())
+        state.put("proxyEpoch", proxyPage.epoch(state.optString("mode"), proxyPageAvailable()))
         for (key in resources.keys()) state.put(key, resources.get(key))
         val due = if (phase == "running") profiles.nextAutoRefreshAt()?.takeUnless { it == attemptedRefresh } else null
         val revision = if (state.optBoolean("canCopyControllerSecret")) profiles.generatedControllerRevision else null
@@ -859,6 +994,7 @@ class VpnRunner : VpnService() {
             client.send(VpnIpc.state(json, controllerVersion))
         } catch (_: RemoteException) {
             observers.remove(client.binder)
+            proxyPage.detach(client.binder)
         }
     }
 
@@ -875,6 +1011,7 @@ class VpnRunner : VpnService() {
 
     companion object {
         private const val INTENT_PREFS = "vpn_intent"
+        private const val SYSTEM_PROXY_PREF = "systemProxyEnabled"
         private val worker = Executors.newSingleThreadExecutor { Thread(it, "Concord VPN") }
         private var owner: VpnRunner? = null
 

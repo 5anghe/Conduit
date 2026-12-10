@@ -1,6 +1,7 @@
 package org.concord.android
 
 import android.content.pm.PackageManager
+import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -38,12 +39,19 @@ internal class VpnTun private constructor(
         val routes: Set<Address>,
         val dns: List<InetAddress>,
         val scope: Scope,
+        val httpProxyPort: Int? = null,
     )
 
     data class Plan(val settings: Settings, val hijack: List<String>, val congestion: String) {
+        fun withHttpProxy(port: Int?): Plan = copy(settings = settings.copy(httpProxyPort = port))
         fun establish(host: VpnService): VpnTun {
             val builder = host.Builder().setSession(host.getString(R.string.app_name)).setMtu(settings.mtu)
-            if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
+            if (Build.VERSION.SDK_INT >= 29) {
+                builder.setMetered(false)
+                settings.httpProxyPort?.let { port ->
+                    builder.setHttpProxy(ProxyInfo.buildDirectProxy(VpnSystemProxy.HOST, port))
+                }
+            }
             for (address in settings.addresses) builder.addAddress(address.ip, address.length)
             for (route in settings.routes) builder.addRoute(route.ip, route.length)
             for (address in settings.dns) builder.addDnsServer(address)

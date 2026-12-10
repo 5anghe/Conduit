@@ -40,6 +40,16 @@ class CoreRpc(host: VpnService, private val onUnexpectedClose: () -> Unit = {}) 
         return watch
     }
 
+    /** Reads a stream's initial state and releases the subscription without granting event credit. */
+    internal fun snapshot(method: String): JSONObject {
+        val watch = Subscription { }
+        try {
+            return exchange(method, JSONObject().put("credit", 0), watch).getJSONObject("snapshot")
+        } finally {
+            watch.close()
+        }
+    }
+
     /** Takes ownership of a detached descriptor and returns the core's handle, or zero on failure. */
     fun adoptFd(fd: Int): Long {
         require(fd >= 0) { "Expected a detached file descriptor" }

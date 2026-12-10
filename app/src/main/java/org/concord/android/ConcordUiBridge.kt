@@ -36,6 +36,7 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
     private var closed = false
     private var ready = false
     private var unavailable = false
+    private var proxyToken: String? = null
     private var snapshot = JSONObject()
     private var methods: MethodChannel? = null
     private var events: EventChannel? = null
@@ -54,6 +55,7 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
     }
 
     fun disconnect() {
+        closeProxyPage()
         methods?.setMethodCallHandler(null)
         methods = null
         events?.setStreamHandler(null)
@@ -69,6 +71,7 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
     }
 
     override fun onCancel(arguments: Any?) {
+        closeProxyPage()
         sink = null
         reconcileRelease()
     }
@@ -93,6 +96,7 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
 
     fun pause() {
         resumed = false
+        closeProxyPage()
         documents.pause()
         if (copyResult != null) {
             client.cancelControllerSecretRequest()
@@ -101,11 +105,13 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
     }
 
     fun stop() {
+        closeProxyPage()
         started = false
         reconcileRelease()
     }
 
     fun close() {
+        closeProxyPage()
         closed = true
         started = false
         exitResult = null
@@ -198,12 +204,14 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
     }
 
     private fun bindingUnavailable() {
+        closeProxyPage()
         ready = false
         unavailable = true
         emit()
     }
 
     private fun bindingLost() {
+        closeProxyPage()
         ready = false
         unavailable = false
         emit()
@@ -246,6 +254,8 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
                 "writeScopeRoute" -> UiScopeDrafts.writeRoute(activity, args["active"] == true, result)
                 "command" -> handleCommand(args, result)
                 "resourcesPage" -> requestResourcesPage(args, result)
+                "proxyVisibility" -> proxyVisibility(args, result)
+                "proxyPage", "proxyStates", "proxySelect", "proxyTest" -> proxyCommand(call.method, args, result)
                 "pickProfile" -> {
                     requireForeground()
                     documents.pickProfile(args.optionalProfileText("profileId"), result)
@@ -325,6 +335,10 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
                 payload.put("enabled", args["enabled"] as? Boolean ?: throw UiFailure("invalid_argument", "缺少自动刷新设置"))
                 args.optionalProfileText("profileId")?.let { payload.put("profileId", it) }
             }
+            "setSystemProxy" -> {
+                requireForeground()
+                payload.put("enabled", args["enabled"] as? Boolean ?: throw UiFailure("invalid_argument", "缺少系统代理设置"))
+            }
             "mode" -> payload.put("mode", args.text("mode"))
                 .put("profileId", args.optionalProfileText("profileId"))
             "scope" -> {
@@ -346,6 +360,88 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
         val payload = JSONObject().put("resourceVersion", version).put("offset", offset.toInt())
             .put("profileId", args.optionalProfileText("profileId"))
         requestCommand("resourcesPage", payload, result, expectsJson = true)
+    }
+
+    private fun proxyVisibility(args: Map<*, *>, result: MethodChannel.Result) {
+        val token = args.text("token")
+        if (token.length > 128) throw UiFailure("invalid_argument", "代理页面标识无效")
+        if (args["visible"] != true) {
+            if (proxyToken == token) closeProxyPage()
+            result.success(null)
+            return
+        }
+        requireForeground()
+        requireReady()
+        if (!started || sink == null) throw UiFailure("unavailable", "代理页面不可见")
+        if (proxyToken != token) closeProxyPage()
+        proxyToken = token
+        val payload = JSONObject().put("token", token).put("visible", true)
+        val sent = client.viewCommand("proxyVisibility", payload) { reply ->
+            if (proxyToken != token) result.error("closed", "代理页面已关闭", null)
+            else reply.fold(onSuccess = { result.success(null) }, onFailure = {
+                closeProxyPage()
+                result.error("unavailable", it.message, null)
+            })
+        }
+        if (!sent) {
+            closeProxyPage()
+            throw UiFailure("unavailable", "无法连接代理页面，请重试")
+        }
+    }
+
+    private fun closeProxyPage() {
+        val token = proxyToken ?: return
+        proxyToken = null
+        client.proxyHidden(token)
+    }
+
+    private fun proxyCommand(action: String, args: Map<*, *>, result: MethodChannel.Result) {
+        requireForeground()
+        requireReady()
+        val token = args.text("token")
+        val epoch = snapshot.optLong("proxyEpoch", -1L)
+        if (proxyToken != token) throw UiFailure("closed", "代理页面已关闭")
+        if (epoch < 0) throw UiFailure("unavailable", "请先连接 VPN")
+        val payload = JSONObject().put("token", token)
+        if (action == "proxyPage") {
+            val offset = args.integer("offset")
+            if (offset !in 0..Int.MAX_VALUE.toLong()) throw UiFailure("invalid_argument", "代理列表分页偏移无效")
+            payload.put("offset", offset.toInt())
+            if (args["version"] != null) payload.put("version", args.integer("version"))
+        } else {
+            if (args.integer("epoch") != epoch) throw UiFailure("stale_profile", ACTIVE_PROFILE_CHANGED)
+            payload.put("epoch", epoch).put("group", args.text("group"))
+            when (action) {
+                "proxyStates" -> {
+                    val names = args["names"] as? List<*> ?: throw UiFailure("invalid_argument", "缺少节点名称")
+                    if (names.size > 32 || names.any { it !is String }) {
+                        throw UiFailure("invalid_argument", "节点名称列表无效")
+                    }
+                    payload.put("names", JSONArray(names))
+                }
+                "proxySelect" -> payload.put("proxy", args["proxy"] as? String
+                    ?: throw UiFailure("invalid_argument", "缺少节点名称"))
+                "proxyTest" -> payload.put("proxy", args.optionalProfileText("proxy"))
+            }
+        }
+        // The request and state response both contain the names. Bound their UTF-16 size before Binder.
+        if (payload.toString().length > 32 * 1024) throw UiFailure("invalid_argument", "节点名称超过传输上限")
+        val receive: (Result<String?>) -> Unit = { reply ->
+            if (proxyToken != token) result.error("closed", "代理页面已关闭", null)
+            else if (snapshot.optLong("proxyEpoch", -1L) != epoch) result.error("stale_profile", ACTIVE_PROFILE_CHANGED, null)
+            else reply.fold(onSuccess = { json ->
+                val page = json?.let { runCatching { JSONObject(it) }.getOrNull() }
+                if (page == null) result.error("android_error", "未收到有效的代理数据", null)
+                else if (action == "proxyPage" && page.optLong("epoch", -1L) != epoch) {
+                    result.error("stale_profile", ACTIVE_PROFILE_CHANGED, null)
+                } else result.success(page.channelValue())
+            }, onFailure = {
+                result.error((it as? CommandFailure)?.code ?: "command_failed", it.message, null)
+            })
+        }
+        val sent = if (action == "proxySelect") submit(action, payload, receive)
+            else client.viewCommand(action, payload, receive)
+        if (!sent) throw UiFailure("unavailable", "无法读取代理数据，请重试")
     }
 
     private fun requestCommand(action: String, args: JSONObject, result: MethodChannel.Result, expectsJson: Boolean = false) {
@@ -512,6 +608,7 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
             throw UiFailure("busy", "请先完成当前系统授权或文件操作")
         }
         exiting = true
+        closeProxyPage()
         exitResult = result
         exitGeneration = UiProcessRelease.foregroundGeneration
         documents.pause()

@@ -47,6 +47,30 @@ abstract final class AppGlyphs {
     ], role: GlyphRole.detail),
   ]);
 
+  static const proxies = Glyph([
+    GlyphPolyline([
+      GlyphVertex(3.5, 8),
+      GlyphVertex(20, 8),
+      GlyphVertex(16, 4),
+    ]),
+    GlyphPolyline([
+      GlyphVertex(20.5, 16),
+      GlyphVertex(4, 16),
+      GlyphVertex(8, 20),
+    ]),
+  ]);
+
+  static const latency = Glyph([
+    GlyphPolyline([
+      GlyphVertex(2.5, 13),
+      GlyphVertex(7, 13),
+      GlyphVertex(10, 6, 0.5),
+      GlyphVertex(14, 18, 0.5),
+      GlyphVertex(17, 11),
+      GlyphVertex(21.5, 11),
+    ]),
+  ]);
+
   static const vpn = Glyph([
     GlyphPolyline([
       GlyphVertex(12, 2.9, 1.5),

@@ -15,6 +15,7 @@ import 'concord_page.dart';
 import 'concord_theme.dart';
 import 'home_page.dart';
 import 'profile_page.dart';
+import 'proxy_page.dart';
 import 'resources_page.dart';
 import 'scope_page.dart';
 
@@ -110,9 +111,11 @@ class _HomeShellState extends State<_HomeShell> {
   static const _destinations = [
     NavigationDockDestination(glyph: AppGlyphs.dashboard, label: '首页'),
     NavigationDockDestination(glyph: AppGlyphs.profiles, label: '配置'),
+    NavigationDockDestination(glyph: AppGlyphs.proxies, label: '代理'),
   ];
 
   final _pageController = PageController();
+  final _proxyPage = GlobalKey<ProxyPageState>();
   int _selectedIndex = 0;
   bool _restoreScope = true;
   bool _scopeOpen = false;
@@ -206,11 +209,21 @@ class _HomeShellState extends State<_HomeShell> {
         onScope: _openScope,
         onResources: _openResources,
       ),
+      ProxyPage(
+        key: _proxyPage,
+        client: widget.client,
+        active: _selectedIndex == 2,
+      ),
     ];
     return PopScope<void>(
       canPop: _selectedIndex == 0,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _selectedIndex != 0) _select(0);
+        if (didPop || _selectedIndex == 0) return;
+        if (_selectedIndex == 2 &&
+            _proxyPage.currentState?.handleBack() == true) {
+          return;
+        }
+        _select(0);
       },
       child: Surface(
         color: SurfaceLevel.page.colorOf(context.colorScheme),

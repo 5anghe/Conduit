@@ -85,6 +85,14 @@ class UiClient(
         else if (!connection.send(VpnIpc.STOP_REQUEST)) activity.startService(VpnIpc.runner(activity, VpnIpc.STOP))
     }
 
+    internal fun proxyHidden(token: String) {
+        val args = JSONObject().put("token", token).put("visible", false)
+        connection.send(VpnIpc.COMMAND, connection.commandPayload("proxyVisibility", args))
+    }
+
+    internal fun viewCommand(action: String, args: JSONObject, onResult: (Result<String?>) -> Unit): Boolean =
+        connection.command(action, args, onResult, requiresDrain = false)
+
     internal fun command(action: String, args: JSONObject, onResult: (Result<String?>) -> Unit): Boolean =
         connection.command(action, args, onResult)
 }
@@ -106,8 +114,9 @@ internal class RunnerConnection(
     private var drainRequestId = 0
     private var drainRequest: ((Boolean) -> Unit)? = null
     private var commandRequestId = 0
-    private val commandRequests = mutableMapOf<Int, (Result<String?>) -> Unit>()
-    val hasPendingCommands get() = commandRequests.isNotEmpty()
+    private class PendingCommand(val complete: (Result<String?>) -> Unit, val requiresDrain: Boolean)
+    private val commandRequests = mutableMapOf<Int, PendingCommand>()
+    val hasPendingCommands get() = commandRequests.values.any { it.requiresDrain }
 
     fun attach() {
         if (attached) return
@@ -222,16 +231,20 @@ internal class RunnerConnection(
         }
     }
 
-    fun command(action: String, args: JSONObject, onResult: (Result<String?>) -> Unit): Boolean {
-        val data = Bundle().apply {
-            putString("action", action)
-            putString("args", args.toString())
-        }
+    fun commandPayload(action: String, args: JSONObject) = Bundle().apply {
+        putString("action", action)
+        putString("args", args.toString())
+    }
+
+    fun command(
+        action: String, args: JSONObject, onResult: (Result<String?>) -> Unit, requiresDrain: Boolean = true,
+    ): Boolean {
+        val data = commandPayload(action, args)
         do {
             commandRequestId++
         } while (commandRequestId == 0 || commandRequestId in commandRequests)
         val id = commandRequestId
-        commandRequests[id] = onResult
+        commandRequests[id] = PendingCommand(onResult, requiresDrain)
         var sent = false
         try {
             sent = send(VpnIpc.COMMAND, data, arg1 = id)
@@ -245,13 +258,13 @@ internal class RunnerConnection(
         val pending = commandRequests.values.toList()
         commandRequests.clear()
         val failure = CommandFailure("unavailable", "与 VPN 服务的连接已中断，请重试")
-        pending.forEach { it(Result.failure(failure)) }
+        pending.forEach { it.complete(Result.failure(failure)) }
     }
 
     private fun finishCommand(message: Message) {
         val complete = commandRequests.remove(message.arg1) ?: return
         val error = message.data.getString("error")
-        complete(if (error == null) Result.success(message.data.getString("json"))
+        complete.complete(if (error == null) Result.success(message.data.getString("json"))
             else Result.failure(CommandFailure("command_failed", error)))
     }
 

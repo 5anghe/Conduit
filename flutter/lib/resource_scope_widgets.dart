@@ -11,6 +11,7 @@ class ResourceScopeBar extends StatelessWidget implements PreferredSizeWidget {
     this.searchHint,
     this.onSearch,
     this.onCloseSearch,
+    this.onBack,
   });
 
   final String title;
@@ -19,6 +20,7 @@ class ResourceScopeBar extends StatelessWidget implements PreferredSizeWidget {
   final String? searchHint;
   final ValueChanged<String>? onSearch;
   final VoidCallback? onCloseSearch;
+  final VoidCallback? onBack;
 
   @override
   Size get preferredSize => const Size.fromHeight(pageToolbarHeight);
@@ -26,7 +28,7 @@ class ResourceScopeBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Widget build(BuildContext context) {
     final searching = onCloseSearch != null;
-    final canPop = ModalRoute.of(context)?.canPop == true;
+    final canPop = onBack != null || ModalRoute.of(context)?.canPop == true;
     final activity = AlwaysStoppedAnimation(loading);
     return ScaffoldBar(
       isCompact: false,
@@ -44,6 +46,7 @@ class ResourceScopeBar extends StatelessWidget implements PreferredSizeWidget {
                       tooltip: searching ? '关闭搜索' : '返回',
                       onPressed:
                           onCloseSearch ??
+                          onBack ??
                           () => Navigator.of(context).maybePop(),
                     ),
                   ),
