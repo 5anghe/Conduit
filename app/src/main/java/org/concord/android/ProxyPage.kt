@@ -317,7 +317,7 @@ internal class ProxyPage : Closeable {
 
     private inner class TestRun(val feed: Feed) {
         val executor = Executors.newSingleThreadExecutor { Thread(it, "Concord manual proxy test") }
-        val expired = Runnable { finishTest(feed, this, "测速超时，请重试") }
+        val expired: Runnable = Runnable { finishTest(feed, this, "测速超时，请重试") }
         var subscription: Closeable? = null
     }
 
