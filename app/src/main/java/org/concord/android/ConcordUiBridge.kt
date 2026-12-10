@@ -252,6 +252,10 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
                     args["draft"] as? String, args["expected"] as? String, result)
                 "readScopeRoute" -> UiScopeDrafts.readRoute(activity, result)
                 "writeScopeRoute" -> UiScopeDrafts.writeRoute(activity, args["active"] == true, result)
+                "readProxyStyle" -> UiScopeDrafts.readProxyPreference(activity, "proxy-style", result)
+                "writeProxyStyle" -> UiScopeDrafts.writeProxyPreference(activity, "proxy-style", args.text("value"), result)
+                "readProxyView" -> UiScopeDrafts.readProxyPreference(activity, "proxy-view.${args.text("profileId")}", result)
+                "writeProxyView" -> UiScopeDrafts.writeProxyPreference(activity, "proxy-view.${args.text("profileId")}", args.text("value"), result)
                 "command" -> handleCommand(args, result)
                 "resourcesPage" -> requestResourcesPage(args, result)
                 "proxyVisibility" -> proxyVisibility(args, result)
@@ -421,7 +425,10 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
                 }
                 "proxySelect" -> payload.put("proxy", args["proxy"] as? String
                     ?: throw UiFailure("invalid_argument", "缺少节点名称"))
-                "proxyTest" -> payload.put("proxy", args.optionalProfileText("proxy"))
+                "proxyTest" -> {
+                    payload.put("proxy", args.optionalProfileText("proxy"))
+                    payload.put("query", args["query"] as? String)
+                }
             }
         }
         // The request and state response both contain the names. Bound their UTF-16 size before Binder.

@@ -29,10 +29,17 @@ internal object UiScopeDrafts {
     fun writeRoute(context: Context, active: Boolean, result: MethodChannel.Result) =
         access(context, result, writing = true) { check(it.edit().putBoolean(SCOPE_ROUTE, active).commit()) }
 
+    fun readProxyPreference(context: Context, key: String, result: MethodChannel.Result) =
+        access(context, result, proxyPreference = true) { it.getString(key, null) }
+
+    fun writeProxyPreference(context: Context, key: String, value: String, result: MethodChannel.Result) =
+        access(context, result, writing = true, proxyPreference = true) { check(it.edit().putString(key, value).commit()) }
+
     private fun access(
         context: Context,
         result: MethodChannel.Result,
         writing: Boolean = false,
+        proxyPreference: Boolean = false,
         operation: (SharedPreferences) -> Any?,
     ) {
         val app = context.applicationContext
@@ -43,7 +50,10 @@ internal object UiScopeDrafts {
                 try {
                     reply.fold(
                         onSuccess = { result.success(it.takeUnless { value -> value == Unit }) },
-                        onFailure = { result.error("draft_storage", "无法访问分应用草稿", null) },
+                        onFailure = {
+                            if (proxyPreference) result.error("proxy_preferences", "无法访问代理页面设置", null)
+                            else result.error("draft_storage", "无法访问分应用草稿", null)
+                        },
                     )
                 } finally {
                     if (writing) UiProcessRelease.wrote()

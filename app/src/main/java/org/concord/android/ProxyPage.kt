@@ -100,7 +100,7 @@ internal class ProxyPage : Closeable {
             "proxyTest" -> {
                 val proxy = args.profileText("proxy")
                 if (proxy != null && proxy !in group.memberNames) throw ProfileException("节点已更新，请重试")
-                test(feed, group, proxy)
+                test(feed, group, proxy, args.optString("query"))
                 JSONObject()
             }
             else -> error("Unknown proxy page command")
@@ -145,20 +145,34 @@ internal class ProxyPage : Closeable {
             return@synchronized
         }
         if (full) {
+            feed.delays.clear()
             feed.groups.clear()
-            feed.nodeTypes.clear()
+            feed.nodes.clear()
         }
         data.optJSONArray("removed")?.texts()?.forEach {
+            feed.delays.remove(it)
+            feed.delays.values.forEach { delays -> delays.remove(it) }
             feed.groups.remove(it)
-            feed.nodeTypes.remove(it)
+            feed.nodes.remove(it)
         }
         data.optJSONArray("order")?.let { feed.order = it.texts() }
         data.optJSONArray("groups")?.objects()?.forEach { info ->
             val group = Group(info)
-            feed.groups[group.name] = group
+            val old = feed.groups.put(group.name, group)
+            if (old != null) {
+                if (old.url != group.url || old.expected != group.expected || old.members != group.members || old.type != group.type) {
+                    feed.delays.remove(group.name)
+                }
+                if (old.now != group.now || old.fixed != group.fixed) {
+                    // A nested member's previous measurement may describe an old exit.
+                    feed.delays.values.forEach { delays -> delays.remove(group.name) }
+                }
+            }
         }
-        data.optJSONArray("nodes")?.objects()?.forEach { feed.nodeTypes[it.getString("name")] = it.getString("type") }
-        feed.catalog = Catalog(feed.mode, feed.order, feed.groups, feed.nodeTypes)
+        data.optJSONArray("nodes")?.objects()?.forEach { info ->
+            feed.nodes[info.getString("name")] = Node(info.getString("type"), info.profileText("provider"))
+        }
+        feed.catalog = Catalog(feed.mode, feed.order, feed.groups, feed.nodes)
         feed.version = ++version
     }
 
@@ -171,6 +185,8 @@ internal class ProxyPage : Closeable {
         val response = JSONObject().put("epoch", generation).put("version", feed.version)
             .put("nextOffset", JSONObject.NULL).put("rows", rows)
             .put("testing", feed.test != null).put("testVersion", feed.testVersion)
+            .put("testGroup", feed.test?.group).put("testProxy", feed.test?.proxy)
+            .put("finishedTests", feed.finishedTests)
             .put("testError", feed.testError)
         if (offset == 0 && expected == feed.version) return@synchronized response.put("unchanged", true)
         if (offset > 0 && expected != feed.version) return@synchronized response.put("reset", true)
@@ -207,20 +223,24 @@ internal class ProxyPage : Closeable {
                 val record = history?.optJSONObject(history.length() - 1)
                 val manual = feed.delays[group.name]?.get(name)
                 val delay = if (manual != null && manual.time >= (record?.optLong("time") ?: 0L)) manual.value
-                    else record?.getInt("delay")
+                    else record?.getInt("delay")?.let { if (it == 0) -1 else it }
                 rows.put(JSONObject().put("name", name).put("udp", state.getBoolean("udp")).put("delay", delay))
             }
             JSONObject().put("states", rows)
         }
     }
 
-    private fun test(feed: Feed, group: Group, proxy: String?) = synchronized(lock) {
+    private fun test(feed: Feed, group: Group, proxy: String?, query: String) = synchronized(lock) {
         requireCurrent(feed)
-        if (group.members.isEmpty()) throw ProfileException("当前策略组没有可测速的节点")
-        feed.test?.let { finishTest(feed, it) }
+        if (feed.test != null) throw ProfileException("正在测速，请稍后重试")
+        val terms = query.lowercase().split(searchWhitespace).filter(String::isNotEmpty)
+        val targets = if (proxy != null) listOf(proxy) else group.members.filter { name ->
+            terms.isEmpty() || feed.catalog.matches(name, terms)
+        }
+        if (targets.isEmpty()) throw ProfileException("当前策略组没有可测速的节点")
         feed.testError = null
         feed.testVersion++
-        val run = TestRun(feed)
+        val run = TestRun(feed, group.name, proxy)
         feed.test = run
         val params = JSONObject().put("timeout", TEST_TIMEOUT)
         if (group.url.isNotEmpty()) params.put("url", group.url)
@@ -233,7 +253,7 @@ internal class ProxyPage : Closeable {
                     recordTest(run, group.name, result)
                     synchronized(lock) { finishTest(feed, run) }
                 } else {
-                    params.put("proxies", JSONArray(group.members)).put("concurrency", 16)
+                    params.put("proxies", JSONArray(targets)).put("concurrency", 16)
                     val subscription = feed.core.watch("delay.run", params) { data ->
                         when {
                             data.optBoolean("resync") -> synchronized(lock) { finishTest(feed, run, "测速结果传输已中断") }
@@ -269,6 +289,7 @@ internal class ProxyPage : Closeable {
     private fun finishTest(feed: Feed, run: TestRun, error: String? = null) = synchronized(lock) {
         if (feed.test !== run) return@synchronized
         feed.test = null
+        feed.finishedTests++
         feed.testError = error
         feed.testVersion++
         main.removeCallbacks(run.expired)
@@ -306,16 +327,17 @@ internal class ProxyPage : Closeable {
         var resync = false
         var order = emptyList<String>()
         val groups = mutableMapOf<String, Group>()
-        val nodeTypes = mutableMapOf<String, String>()
-        var catalog = Catalog(mode, order, groups, nodeTypes)
+        val nodes = mutableMapOf<String, Node>()
+        var catalog = Catalog(mode, order, groups, nodes)
         var version = 0L
         var test: TestRun? = null
         var testVersion = 0L
+        var finishedTests = 0L
         var testError: String? = null
         val delays = mutableMapOf<String, MutableMap<String, Delay>>()
     }
 
-    private inner class TestRun(val feed: Feed) {
+    private inner class TestRun(val feed: Feed, val group: String, val proxy: String?) {
         val executor = Executors.newSingleThreadExecutor { Thread(it, "Concord manual proxy test") }
         val expired: Runnable = Runnable { finishTest(feed, this, "测速超时，请重试") }
         var subscription: Closeable? = null
@@ -323,12 +345,15 @@ internal class ProxyPage : Closeable {
 
     private data class Delay(val time: Long, val value: Int)
 
+    private data class Node(val type: String, val provider: String?)
     private class Group(private val info: JSONObject) {
         val name = info.getString("name")
         val type = info.getString("type")
         val kind = type.lowercase()
         val hidden = info.optBoolean("hidden")
         val url = info.optString("testUrl")
+        val now = info.profileText("now")
+        val fixed = info.profileText("fixed")
         val expected = info.profileText("expectedStatus")
         val members = info.optJSONArray("all")?.texts()?.distinct().orEmpty()
         val memberNames = members.toHashSet()
@@ -336,12 +361,12 @@ internal class ProxyPage : Closeable {
         fun row(topLevel: Boolean) = JSONObject().put("group", JSONObject()
             .put("name", name).put("type", type).put("hidden", hidden).put("topLevel", topLevel)
             .put("now", info.opt("now")).put("fixed", info.opt("fixed"))
-            .put("testUrl", url).put("expectedStatus", expected))
+            .put("icon", info.optString("icon").takeIf { it.length <= 4096 }.orEmpty()).put("testUrl", url).put("expectedStatus", expected))
     }
 
-    private class Catalog(mode: String, order: List<String>, allGroups: Map<String, Group>, private val types: Map<String, String>) {
+    private class Catalog(mode: String, order: List<String>, allGroups: Map<String, Group>, private val nodes: Map<String, Node>) {
         private val top = when (mode) {
-            "global" -> order.filter { it == "GLOBAL" }
+            "global" -> order.filter { it in allGroups }
             "direct" -> emptyList()
             else -> order.filter { allGroups[it]?.hidden == false }
         }.toSet()
@@ -376,15 +401,22 @@ internal class ProxyPage : Closeable {
             val section = sections[-position - 2]
             val name = section.group.members[index - section.offset - 1]
             return JSONObject().put("member", JSONObject().put("group", section.group.name).put("name", name)
-                .put("type", groups[name]?.type ?: types[name].orEmpty()))
+                .put("type", memberType(name)).put("provider", nodes[name]?.provider))
         }
 
+        private fun memberType(name: String) = nodes[name]?.type ?: groups[name]?.type.orEmpty()
+
+        fun matches(name: String, terms: List<String>): Boolean {
+            val text = listOfNotNull(name, memberType(name), nodes[name]?.provider).joinToString("\n").lowercase()
+            return terms.all { text.contains(it) }
+        }
         private data class Section(val offset: Int, val group: Group)
     }
 
     companion object {
         val commands = setOf("proxyPage", "proxyStates", "proxySelect", "proxyTest")
         private val automaticKinds = setOf("urltest", "url-test", "fallback", "smart")
+        private val searchWhitespace = Regex("[\\p{javaWhitespace}\\p{Z}\\uFEFF]+")
         private const val STATE_NAMES = 32
         private const val PAGE_ROWS = 192
         // Bundle's String is UTF-16. Keep each reply well below Binder's shared 1 MiB buffer.
