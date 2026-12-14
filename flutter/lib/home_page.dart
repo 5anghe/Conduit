@@ -9,6 +9,7 @@ import 'app_glyphs.dart';
 import 'app_name.dart';
 import 'concord_client.dart';
 import 'concord_page.dart';
+import 'listener_status.dart';
 import 'vpn_power_button.dart';
 
 class HomePage extends StatefulWidget {
@@ -301,6 +302,8 @@ class _HomePageState extends State<HomePage> {
         if (ready && alwaysOn) const _HomeNote('始终开启 · 在系统 VPN 设置中关闭'),
         if (messages.isNotEmpty)
           _HomeNote(messages.join('\n'), isError: phase == 'error'),
+        const SizedBox(height: 12),
+        ListenerStatusCard(client: client),
         const SectionTitle('出站模式'),
         ExcludeFocus(
           excluding: !canSetMode,

@@ -13,6 +13,8 @@ fun main() {
     sandbox(::migrationAndStreamedExport)
     sandbox(::selectionAndRollback)
     sandbox(::externalControllerSettings)
+    sandbox(::listenerWarnings)
+    sandbox(::listenerDiagnostics)
     sandbox(::pauseBeforeActiveApply)
     sandbox(::conditionalUpdatesAndLastGood)
     sandbox(::providerPathsAndStoppedDeletion)
@@ -22,7 +24,7 @@ fun main() {
     sandbox(::ambiguousResourceStatusMigration)
     sandbox(::concurrentOrder)
     resourceStatusPages()
-    println("12 profile store tests passed")
+    println("14 profile store tests passed")
 }
 
 private fun migrationAndStreamedExport(fixture: Fixture) = with(fixture) {
@@ -110,6 +112,102 @@ private fun externalControllerSettings(fixture: Fixture) = with(fixture) {
     val origins = cors.getJSONArray("allowOrigins")
     check(origins.length() == 1 && origins.getString(0) == origin)
     check(!cors.getBoolean("allowPrivateNetwork"))
+}
+
+private fun listenerWarnings(fixture: Fixture) = with(fixture) {
+    val secret = "fixture-controller-secret"
+    command("addProfileFile", document("external-controller: 127.0.0.1:9191\nsecret: $secret"))
+    store.apply(core)
+    val profile = JSONArray().put(JSONObject().put("message", "配置提示")).put("配置提示")
+    val error = "Start DNS server error: Address already in use (os error 98)"
+    val dns = JSONObject().put("service", "dns").put("address", "0.0.0.0:1053")
+        .put("reason", "address_in_use").put("message", error)
+    val faults = JSONArray().put(dns).put(dns)
+    val warnings = store.displayWarnings(profile, faults)
+    check(warnings.length() == 2 && warnings.getString(0) == "配置提示")
+    val detail = warnings.getString(1)
+    check("DNS 监听失败" in detail && "0.0.0.0:1053" in detail)
+    check("已被占用" in detail && "address_in_use" in detail && error in detail)
+    check(store.displayWarnings(profile, JSONArray()).toString() == JSONArray().put("配置提示").toString())
+    check("1053" !in summary().getJSONArray("warnings").toString())
+
+    dns.put("reason", "permission_denied").put("message", "Permission denied (os error 13)")
+    val denied = store.displayWarnings(null, faults).getString(0)
+    check("权限" in denied && "os error 13" in denied && "占用" !in denied)
+    val named = JSONObject().put("service", "listener").put("name", "local").put("reason", "new_reason")
+        .put("message", "failed $secret token=private-value https://example.com/private-link")
+    val safe = store.displayWarnings(null, JSONArray().put(named)).getString(0)
+    check("local" in safe && "new_reason" in safe && "failed" in safe)
+    check(secret !in safe && "private-value" !in safe && "private-link" !in safe)
+    val minimal = JSONArray().put(JSONObject().put("service", "dns").put("address", JSONObject.NULL))
+    check(store.displayWarnings(null, minimal).getString(0) == "DNS 监听失败")
+}
+
+private fun listenerDiagnostics(fixture: Fixture) = with(fixture) {
+    var saved = "[]"
+    var writes = 0
+    fun journal() = ListenerDiagnostics(saved, store::listenerWarning) {
+        saved = it
+        writes++
+        true
+    }
+    val config = JSONObject().put("dns", JSONObject().put("enable", true).put("listen", "0.0.0.0:1053"))
+    val general = JSONObject().put("mixedPort", 7890).put("port", 0).put("socksPort", 7891)
+    val status = JSONObject().put("state", "configured")
+    val fault = JSONObject().put("service", "dns").put("address", "0.0.0.0:1053")
+        .put("reason", "address_in_use").put("message", "os error 98 token=private-value")
+    status.put("faults", JSONArray().put(fault))
+    val diagnostics = journal()
+    diagnostics.configure(config, general)
+    diagnostics.update(status, 1000)
+    diagnostics.update(status, 1200)
+    check(writes == 1 && "private-value" !in saved && "os error 98" in saved)
+    check(diagnostics.scheduleDnsRetry() && !diagnostics.scheduleDnsRetry())
+    val first = diagnostics.snapshot("starting")
+    check(first.getBoolean("retrying") && first.getJSONArray("failures").length() == 1)
+    check(diagnostics.finishRetryWait() && !diagnostics.scheduleDnsRetry())
+    val running = JSONObject().put("state", "running")
+    diagnostics.update(running, 2000)
+    val healthy = diagnostics.snapshot("running")
+    check(healthy.getJSONArray("failures").length() == 0 && writes == 2)
+    val services = healthy.getJSONArray("services")
+    check(services.getJSONObject(0).getInt("port") == 1053 && services.getJSONObject(0).getString("status") == "configured")
+    check(services.getJSONObject(1).getInt("port") == 7890 && services.getJSONObject(2).getString("status") == "disabled")
+    check(services.getJSONObject(3).getInt("port") == 7891)
+    check(!first.getJSONArray("history").getJSONObject(0).has("recoveredAt"))
+    val restored = journal().snapshot("stopped")
+    val old = restored.getJSONArray("history").getJSONObject(0)
+    check(old.getLong("at") == 1000L && old.getLong("recoveredAt") == 2000L)
+    check(restored.getJSONArray("failures").length() == 0)
+
+    diagnostics.reset()
+    diagnostics.configure(config, general)
+    fault.put("reason", "permission_denied")
+    diagnostics.update(status, 3000)
+    check(!diagnostics.scheduleDnsRetry())
+    fault.put("reason", "address_not_available")
+    diagnostics.update(status, 4000)
+    check(diagnostics.scheduleDnsRetry())
+    diagnostics.update(JSONObject().put("state", "configured"), 4100)
+    check(!diagnostics.finishRetryWait())
+    diagnostics.reset()
+    diagnostics.configure(config, general)
+    diagnostics.update(status.put("state", "running"), 5000)
+    check(!diagnostics.scheduleDnsRetry())
+    diagnostics.clearHistory()
+    check(saved == "[]" && diagnostics.snapshot("running").getJSONArray("failures").length() == 1)
+    diagnostics.update(running, 5100)
+    check(saved == "[]")
+    repeat(25) {
+        diagnostics.update(status, 6000L + it)
+        diagnostics.reset()
+    }
+    val limited = journal().snapshot("stopped").getJSONArray("history")
+    check(limited.length() == 20 && limited.getJSONObject(0).getLong("at") == 6024L)
+    check(!limited.getJSONObject(0).has("recoveredAt"))
+    val broken = ListenerDiagnostics("{bad", store::listenerWarning) { false }
+    broken.update(status)
+    check(broken.snapshot("running").getBoolean("saveFailed"))
 }
 
 private fun pauseBeforeActiveApply(fixture: Fixture) = with(fixture) {

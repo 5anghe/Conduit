@@ -339,6 +339,7 @@ internal class ConcordUiBridge(private val activity: MainActivity, saved: Bundle
                 payload.put("enabled", args["enabled"] as? Boolean ?: throw UiFailure("invalid_argument", "缺少自动刷新设置"))
                 args.optionalProfileText("profileId")?.let { payload.put("profileId", it) }
             }
+            "clearListenerHistory" -> requireForeground()
             "setSystemProxy" -> {
                 requireForeground()
                 payload.put("enabled", args["enabled"] as? Boolean ?: throw UiFailure("invalid_argument", "缺少系统代理设置"))

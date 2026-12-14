@@ -78,7 +78,13 @@ class VpnRunner : VpnService() {
         get() = VpnSystemProxy.supported && prefs.getBoolean(SYSTEM_PROXY_PREF, true)
     private var systemProxyReason: String? = null
     @Volatile private var offlineResourceCommand = false
-    private var engineFaults = JSONArray()
+    private val diagnostics by lazy {
+        val journal = getSharedPreferences("listener_diagnostics", MODE_PRIVATE)
+        ListenerDiagnostics(journal.getString("history", null), profiles::listenerWarning) { history ->
+            // Stopping the dedicated process must not discard a pending journal write.
+            journal.edit().putString("history", history).commit()
+        }
+    }
     private var attemptedRefresh: Long? = null
 
     override fun onCreate() {
@@ -192,6 +198,11 @@ class VpnRunner : VpnService() {
             when (action) {
                 "resourcesPage" -> {
                     json = resourcesPage(args).toString()
+                    null
+                }
+                "clearListenerHistory" -> {
+                    diagnostics.clearHistory()
+                    publish()
                     null
                 }
                 "setSystemProxy" -> setSystemProxy(args)
@@ -309,7 +320,8 @@ class VpnRunner : VpnService() {
         }
     }
 
-    private fun startVpn(turn: RunIntent) {
+    private fun startVpn(turn: RunIntent, retry: Boolean = false) {
+        if (!retry) diagnostics.reset()
         phase = "starting"
         message = ""
         attemptedRefresh = null
@@ -320,15 +332,36 @@ class VpnRunner : VpnService() {
             updateNetwork(core)
             if (effective != null) syncSnapshot(core)
             if (requested !== turn) return
-            val config = profiles.apply(core)
+            val config = if (retry) {
+                val current = readEngineState(core)
+                val stillFailed = diagnostics.finishRetryWait()
+                if (requested !== turn) return
+                if (current && stillFailed) profiles.apply(core) else checkNotNull(effective)
+            } else profiles.apply(core)
             effective = config
             val general = syncSnapshot(core)
+            if (requested !== turn) return
+            // DNS is opened by config.apply, not engine.start. Retry only before the TUN exists.
+            if (!retry && device == null && readEngineState(core) && diagnostics.scheduleDnsRetry()) {
+                val serial = profiles.applySerial
+                publish()
+                main.postDelayed({
+                    if (!destroyed && !retiring && requested === turn) submit {
+                        if (requested === turn && rpc === core && phase == "starting" && device == null) {
+                            if (profiles.applySerial == serial) startVpn(turn, retry = true)
+                            else startVpn(turn)
+                        }
+                    }
+                }, DNS_RETRY_DELAY_MS)
+                return
+            }
             val next = VpnTun.plan(config, general.optBoolean("ipv6", true), packageManager)
             if (requested !== turn) return
             installWithSystemProxy(core, next, general, startListeners = true)
             if (requested !== turn) return
             since = System.currentTimeMillis()
             phase = "running"
+            readEngineState(core)
             readResources(core)
             publish()
         } catch (e: Exception) {
@@ -336,6 +369,34 @@ class VpnRunner : VpnService() {
         } catch (_: LinkageError) {
             terminal(turn, "无法加载 Concord 核心库")
         }
+    }
+
+    private fun readEngineState(core: CoreRpc): Boolean {
+        val status = runCatching { core.snapshot("engine.state") }.getOrNull() ?: return false
+        diagnostics.update(status)
+        return true
+    }
+
+    private fun watchEngine(core: CoreRpc) {
+        val previous = engineWatch
+        engineWatch = core.watch("engine.state", JSONObject()) { data ->
+            dispatchCore {
+                if (rpc !== core) return@dispatchCore
+                if (data.optBoolean("resync")) {
+                    watchEngine(core)
+                    return@dispatchCore
+                }
+                if (effective == null || phase != "running") return@dispatchCore
+                // Events can queue behind a profile switch or a DNS retry. Read the current result.
+                val before = VpnSystemProxy.listenerFaults(diagnostics.faults)
+                if (!readEngineState(core)) diagnostics.update(data)
+                if (systemProxyEnabled && plan != null && before != VpnSystemProxy.listenerFaults(diagnostics.faults)) {
+                    applyGeneral(core, core.call("config.general"))
+                }
+                publish()
+            }
+        }
+        previous?.close()
     }
 
     private fun openSession(): CoreRpc {
@@ -353,19 +414,7 @@ class VpnRunner : VpnService() {
             check(hello.optInt("protocol") == 1) { "Concord 核心协议版本不匹配" }
             core.call("core.init", JSONObject().put("home", profiles.home.absolutePath).put("sdkInt", Build.VERSION.SDK_INT))
             subscribeEvents(core)
-            engineWatch = core.watch("engine.state", JSONObject()) { data ->
-                dispatchCore {
-                    if (rpc === core && effective != null) {
-                        val faults = data.optJSONArray("faults") ?: JSONArray()
-                        val proxyFaultsChanged = VpnSystemProxy.listenerFaults(faults) != VpnSystemProxy.listenerFaults(engineFaults)
-                        engineFaults = faults
-                        if (proxyFaultsChanged && systemProxyEnabled && plan != null && phase == "running") {
-                            applyGeneral(core, core.call("config.general"))
-                        }
-                        publish()
-                    }
-                }
-            }
+            watchEngine(core)
             return core
         } catch (e: Throwable) {
             closeSession()
@@ -465,6 +514,7 @@ class VpnRunner : VpnService() {
     }
 
     private fun syncSnapshot(core: CoreRpc): JSONObject = core.call("config.general").also {
+        effective?.let { config -> diagnostics.configure(config, it) }
         profiles.syncSnapshot(it)
         seq = it.getLong("seq")
     }
@@ -762,6 +812,7 @@ class VpnRunner : VpnService() {
         runCatching { profileTransition?.withHttpProxy(null)?.let(::establishDevice) }
         profiles.abandonChange()
         effective = null
+        diagnostics.reset()
         profileRecoveryBlocked = true
         tunnelChanged(device != null)
         phase = "error"
@@ -772,13 +823,14 @@ class VpnRunner : VpnService() {
 
     private fun finishChange(core: CoreRpc, changed: JSONObject) {
         val previous = checkNotNull(plan)
-        val appliedSeq = try {
+        val previousId = profiles.activeId
+        val (appliedGeneral, appliedSeq) = try {
             val general = core.call("config.general")
             val nextSeq = general.getLong("seq")
             val next = VpnTun.plan(changed, general.optBoolean("ipv6", true), packageManager)
             installWithSystemProxy(core, next, general, startListeners = profileTransition != null, announce = false)
             profiles.finishChange(core, true)
-            nextSeq
+            general to nextSeq
         } catch (e: Exception) {
             try {
                 if (profileTransition != null) {
@@ -800,6 +852,9 @@ class VpnRunner : VpnService() {
         effective = changed
         phase = "running"
         seq = appliedSeq
+        if (profiles.activeId != previousId) diagnostics.reset()
+        diagnostics.configure(changed, appliedGeneral)
+        readEngineState(core)
     }
 
     private fun autoRefresh() {
@@ -859,7 +914,7 @@ class VpnRunner : VpnService() {
         profileRecoveryBlocked = false
         since = 0L
         effective = null
-        engineFaults = JSONArray()
+        diagnostics.reset()
         attemptedRefresh = null
     }
 
@@ -941,30 +996,17 @@ class VpnRunner : VpnService() {
 
     private fun publish() {
         val state = runCatching { profiles.summary() }.getOrElse { JSONObject().put("hasProfile", false) }
-        val warnings = warningStrings(state.optJSONArray("warnings"))
-        for (i in 0 until engineFaults.length()) {
-            val fault = engineFaults.optJSONObject(i) ?: continue
-            warnings.add("核心监听未就绪 · ${fault.optString("service")}")
-        }
+        val warnings = profiles.displayWarnings(state.optJSONArray("warnings"), diagnostics.faults)
         val resources = resourcePages.first(state.profileText("profileId"), state.optJSONArray("resources") ?: JSONArray())
         state.put("running", phase == "running" || profileRecoveryBlocked).put("phase", phase).put("message", message)
-            .put("warnings", JSONArray(warnings)).put("since", since)
+            .put("warnings", warnings).put("since", since)
+            .put("listeners", diagnostics.snapshot(phase))
         state.put("systemProxy", systemProxyState())
         state.put("proxyEpoch", proxyPage.epoch(state.optString("mode"), proxyPageAvailable()))
         for (key in resources.keys()) state.put(key, resources.get(key))
         val due = if (phase == "running") profiles.nextAutoRefreshAt()?.takeUnless { it == attemptedRefresh } else null
         val revision = if (state.optBoolean("canCopyControllerSecret")) profiles.generatedControllerRevision else null
         main.post { if (!destroyed && !retiring) deliver(state, due, revision) }
-    }
-
-    private fun warningStrings(values: JSONArray?): MutableSet<String> {
-        val messages = linkedSetOf<String>()
-        for (i in 0 until (values?.length() ?: 0)) {
-            val warning = values?.optJSONObject(i)
-            val text = warning?.optString("message") ?: values?.optString(i).orEmpty()
-            if (text.isNotBlank()) messages.add(text)
-        }
-        return messages
     }
 
     private fun deliver(state: JSONObject, due: Long?, revision: String?) {
@@ -1010,6 +1052,8 @@ class VpnRunner : VpnService() {
     private class RunIntent(val running: Boolean)
 
     companion object {
+        // One short grace period for another process to release a port, without delaying healthy starts.
+        private const val DNS_RETRY_DELAY_MS = 1_000L
         private const val INTENT_PREFS = "vpn_intent"
         private const val SYSTEM_PROXY_PREF = "systemProxyEnabled"
         private val worker = Executors.newSingleThreadExecutor { Thread(it, "Concord VPN") }

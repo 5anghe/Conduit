@@ -126,6 +126,65 @@ Future<({int width, Uint8List data})> _readPower(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('listener failures are live and history survives recovery', (
+    tester,
+  ) async {
+    const error = 'DNS 监听失败 · 0.0.0.0:1053\nos error 98';
+    const record = {'at': 1000, 'message': error};
+    final client = _Client();
+    void publish({required bool failed}) {
+      client.emit({
+        'running': true,
+        'phase': 'running',
+        'listeners': {
+          'failures': [if (failed) error],
+          'services': [
+            {
+              'service': 'dns',
+              'port': 1053,
+              'status': failed ? 'failed' : 'configured',
+            },
+            {'service': 'http', 'status': 'disabled'},
+          ],
+          'history': [
+            {...record, if (!failed) 'recoveredAt': 2000},
+          ],
+        },
+      });
+    }
+
+    publish(failed: true);
+    await _show(
+      tester,
+      HomePage(client: client, onProfiles: () {}),
+      reduceMotion: true,
+    );
+    expect(find.text('DNS 监听失败 · 0.0.0.0:1053'), findsOneWidget);
+    await tester.tap(find.text('1 项服务异常'));
+    await tester.pumpAndSettle();
+    expect(find.text('当前故障'), findsOneWidget);
+    expect(find.text('DNS · 1053'), findsOneWidget);
+    expect(find.text('监听失败'), findsOneWidget);
+    expect(find.text('未启用'), findsOneWidget);
+    publish(failed: false);
+    await tester.pump();
+    expect(find.text('当前故障'), findsNothing);
+    expect(find.text('未报告异常'), findsOneWidget);
+    expect(find.textContaining('已恢复 · '), findsOneWidget);
+    expect(find.byType(SelectableText), findsOneWidget);
+    await tester.ensureVisible(find.text('清空故障历史'));
+    await tester.tap(find.text('清空故障历史'));
+    await tester.pumpAndSettle();
+    expect(client.commandArgs, isEmpty);
+    await tester.tap(find.text('清空'));
+    await tester.pumpAndSettle();
+    expect(client.commandArgs.single['action'], 'clearListenerHistory');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('1 项服务异常'), findsNothing);
+    expect(find.text('服务状态'), findsOneWidget);
+  });
+
   testWidgets('power without a profile navigates to configuration', (
     tester,
   ) async {

@@ -59,6 +59,42 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
             .put("resources", resourceState.snapshot(profile))
     }
 
+    // Engine faults belong to the current snapshot only. Never save them with the profile's warnings.
+    internal fun displayWarnings(values: JSONArray?, faults: JSONArray): JSONArray {
+        val messages = linkedSetOf<String>()
+        for (i in 0 until (values?.length() ?: 0)) {
+            val text = when (val warning = values?.opt(i)) {
+                is JSONObject -> warning.profileText("message")
+                is String -> warning
+                else -> null
+            }
+            if (!text.isNullOrBlank()) messages.add(text)
+        }
+        for (i in 0 until faults.length()) {
+            val fault = faults.optJSONObject(i) ?: continue
+            messages.add(listenerWarning(fault))
+        }
+        return JSONArray(messages)
+    }
+
+    internal fun listenerWarning(fault: JSONObject): String {
+        fun field(key: String) = fault.profileText(key)?.trim()?.takeIf(String::isNotEmpty)
+        val title = when (val service = field("service")) {
+            "dns" -> "DNS 监听失败"
+            null -> "核心监听未就绪"
+            else -> "核心监听未就绪 · $service"
+        }
+        val reason = when (val code = field("reason")) {
+            "address_in_use" -> "监听地址已被占用（$code）"
+            "address_not_available" -> "监听地址不可用（$code）"
+            "permission_denied" -> "系统拒绝了监听权限（$code）"
+            "other" -> "其他错误（$code）"
+            else -> code
+        }
+        val summary = listOfNotNull(title, field("name"), field("address"), reason).joinToString(" · ")
+        return sanitize(listOfNotNull(summary, field("message")).joinToString("\n"), secret)
+    }
+
     fun apply(rpc: CoreRpc): JSONObject {
         check(pending == null)
         val profile = requireProfile().copyProfileJson()
