@@ -1,6 +1,6 @@
 {
-  "revision": "e101dffb2720249b6a16b13cc63cc4629a67289f",
-  "sourceSha256": "6818563747a5cd14fb7e7652941b71b419c6719330d192e8be42b2a6b37b2968",
+  "revision": "1a5fa60285bc2a864a5cd539c55a81f13b31eba0",
+  "sourceSha256": "d2dd6fc90b4b893f9783fdcb53be1d15f6f239a28304cb919363845231ed3131",
   "caBundle": "cacert-2026-09-25.pem",
   "caSha256": "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505",
   "rustToolchain": "1.100.0"
