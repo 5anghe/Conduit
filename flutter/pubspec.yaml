@@ -1,6 +1,6 @@
 name: concord_android
 publish_to: none
-version: 0.3.25+30
+version: 0.3.26+31
 
 environment:
   sdk: '>=3.13.2 <4.0.0'
