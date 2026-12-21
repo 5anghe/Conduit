@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 fun main() {
     sandbox(::migrationAndStreamedExport)
     sandbox(::selectionAndRollback)
+    sandbox(::applySourceAndFallback)
     sandbox(::externalControllerSettings)
     sandbox(::listenerWarnings)
     sandbox(::listenerDiagnostics)
@@ -24,7 +25,7 @@ fun main() {
     sandbox(::ambiguousResourceStatusMigration)
     sandbox(::concurrentOrder)
     resourceStatusPages()
-    println("14 profile store tests passed")
+    println("15 profile store tests passed")
 }
 
 private fun migrationAndStreamedExport(fixture: Fixture) = with(fixture) {
@@ -89,6 +90,24 @@ private fun selectionAndRollback(fixture: Fixture) = with(fixture) {
     check(summary().getString("mode") == "global" && order() == listOf(first, second))
     reload()
     check(active() == first && summary().getString("scope") == "deny")
+}
+
+private fun applySourceAndFallback(fixture: Fixture) = with(fixture) {
+    val original = """{"mode":"global","proxy-providers":{"x/~1":{"type":"file","path":"nodes.yaml"}}}"""
+    command("addProfileFile", document(original))
+    val first = active()
+    val path = core.applied.getJSONObject("proxy-providers").getJSONObject("x/~1").getString("path")
+    check(path.endsWith("/nodes.yaml") && core.previews == 0)
+    check(File(coreHome, "config.yaml").readText() == original)
+    store.syncSnapshot(core.call("config.general").put("fellBack", true).put("mode", "rule"))
+    check(summary().getString("mode") == "global")
+    core.selections = JSONObject().put("Pick", "node")
+    command("addProfileFile", document("""{"fallBackOnApply":true}"""), true)
+    expectProfileFailure { command("selectProfile", id(order().last()), true) }
+    check(active() == first && summary().getString("mode") == "global")
+    check(core.selections.getString("Pick") == "node")
+    check(core.applied.getJSONObject("proxy-providers").getJSONObject("x/~1").getString("path") == path)
+    check(File(coreHome, "config.yaml").readText() == original)
 }
 
 private fun externalControllerSettings(fixture: Fixture) = with(fixture) {
@@ -341,7 +360,7 @@ private fun providerPathsAndStoppedDeletion(fixture: Fixture) = with(fixture) {
     reload()
     store.apply(core)
     fun provider() = core.applied.getJSONObject("proxy-providers").getJSONObject("P").getString("path")
-    check(core.builds == 0)
+    check(core.previews == 0)
     val firstPath = provider()
     check(File(coreHome, firstPath).readText() == "old source")
     command("addProfileFile", document(profile))
@@ -540,11 +559,11 @@ private fun providerNameCollisions(fixture: Fixture) = with(fixture) {
     val normal = document("""{"proxy-providers":{"Shared":{"type":"file","path":"shared.yaml"}, "$moduleName":{"type":"file","path":"module-name.yaml"}}}""")
     command("addProfileFile", normal)
     val other = order().last()
-    val builds = core.builds
+    val previews = core.previews
     command("selectProfile", id(other), running = true)
-    check(core.applied.getJSONObject("proxy-providers").has("Shared") && core.builds == builds)
+    check(core.applied.getJSONObject("proxy-providers").has("Shared") && core.previews == previews)
     store.finishChange(core, false)
-    check(core.applied.getJSONObject("proxy-providers").has(alias) && core.builds == builds + 1)
+    check(core.applied.getJSONObject("proxy-providers").has(alias) && core.previews == previews + 1)
     check(core.selections.getString("Pick 🧭") == "saved node" && active() == "old")
     reload()
     check(resource("proxy").getString("phase") == "failed")

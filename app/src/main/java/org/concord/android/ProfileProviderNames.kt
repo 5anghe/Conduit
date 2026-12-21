@@ -5,7 +5,6 @@ import org.json.JSONObject
 import org.snakeyaml.engine.v2.api.LoadSettings
 import org.snakeyaml.engine.v2.api.lowlevel.Compose
 import org.snakeyaml.engine.v2.nodes.MappingNode
-import org.snakeyaml.engine.v2.nodes.Node
 import org.snakeyaml.engine.v2.nodes.NodeTuple
 import org.snakeyaml.engine.v2.nodes.ScalarNode
 import org.snakeyaml.engine.v2.nodes.SequenceNode
@@ -41,8 +40,8 @@ internal class ProfileProviderNames(private val aliases: Map<String, String> = e
     }
 }
 
-internal class ProfileProviderRewrite(private val source: String) {
-    // profile.build emits top-level keys on their own lines, with expanded aliases and merge keys.
+internal class ProfileProviderRewrite(source: String) {
+    // profile.preview emits top-level keys on their own lines, with expanded aliases and merge keys.
     private val section = Regex("(?m)^proxy-groups:(?: |\\n|$)").find(source)?.range?.first
     private val end = section?.let { start ->
         val nextLine = source.indexOf('\n', start)
@@ -56,11 +55,11 @@ internal class ProfileProviderRewrite(private val source: String) {
         if (value is SequenceNode) value.value.map { it as MappingNode } else emptyList()
     }
 
-    fun rewrite(overlay: JSONObject, conflicts: Set<String>): Pair<String, ProfileProviderNames> {
-        val providers = overlay.getJSONObject("proxy-providers")
+    fun rewrite(config: JSONObject, conflicts: Set<String>, patch: ProfilePatch): ProfileProviderNames {
+        val providers = config.getJSONObject("proxy-providers")
         val names = providers.keys().asSequence().toList()
         val reserved = names.toMutableSet()
-        overlay.getJSONObject("rule-providers").keys().forEachRemaining(reserved::add)
+        config.getJSONObject("rule-providers").keys().forEachRemaining(reserved::add)
         for (group in groups) {
             group.field("name")?.valueNode?.let { it as? ScalarNode }?.providerName()?.let(reserved::add)
             (group.field("use-position")?.valueNode as? MappingNode)?.value?.forEach {
@@ -71,53 +70,44 @@ internal class ProfileProviderRewrite(private val source: String) {
             val prefix = "android-proxy-${profileHash("SHA-256", name)}"
             generateSequence(0) { it + 1 }.map { if (it == 0) prefix else "$prefix-$it" }.first(reserved::add)
         }
-        overlay.put("proxy-providers", JSONObject().apply {
-            for (name in names) put(aliases[name] ?: name, providers.get(name))
-        })
-        val start = section ?: return source to ProfileProviderNames(aliases)
+        for ((name, alias) in aliases) {
+            patch.replace(providers.get(name), "proxy-providers", alias)
+            patch.delete("proxy-providers", name)
+        }
         val ordered = names.sortedWith(coreOrder).map { aliases[it] ?: it }
-        val useAll = ordered.takeUnless { it == it.sortedWith(coreOrder) }?.let { JSONArray(it).toString() }
-        val edits = mutableListOf<Edit>()
-        for (group in groups) {
+        val useAll = ordered.takeUnless { it == it.sortedWith(coreOrder) }?.let { JSONArray(it) }
+        for ((index, group) in groups.withIndex()) {
+            fun key(name: String) = (group.field(name)?.keyNode as? ScalarNode)?.value ?: name
+            fun set(name: String, value: Any) = patch.replace(value, "proxy-groups", index.toString(), key(name))
             val all = group.field("include-all").isTrue()
             val allProviders = group.field("include-all-providers")
-            val use = group.field("use")
+            val use = group.field("use")?.valueNode
             if (useAll != null && (all || allProviders.isTrue())) {
-                val additions = mutableListOf<String>()
-                edits.setField(use, "use", useAll, additions)
+                set("use", useAll)
                 if (all) {
-                    edits.setField(group.field("include-all"), "include-all", "false", additions)
-                    edits.setField(group.field("include-all-proxies"), "include-all-proxies", "true", additions)
+                    set("include-all", false)
+                    set("include-all-proxies", true)
                 }
-                if (allProviders != null) edits.setField(allProviders, "include-all-providers", "false", additions)
-                if (additions.isNotEmpty()) {
-                    val first = group.value.first().keyNode.startMark.get()
-                    val indent = " ".repeat(first.column)
-                    edits.add(Edit(first.index, first.index, additions.joinToString("\n$indent", postfix = "\n$indent")))
+                if (allProviders != null) set("include-all-providers", false)
+            } else if (use is SequenceNode) {
+                for ((itemIndex, item) in use.value.withIndex()) {
+                    val name = (item as? ScalarNode)?.providerName() ?: continue
+                    val alias = aliases[name] ?: continue
+                    patch.replace(alias, "proxy-groups", index.toString(), key("use"), itemIndex.toString())
                 }
-            } else {
-                val value = use?.valueNode
-                val items = if (value is SequenceNode) value.value else listOfNotNull(value)
-                for (item in items.filterIsInstance<ScalarNode>()) {
-                    aliases[item.providerName()]?.let { edits.replace(item, it) }
-                }
+            } else if (use is ScalarNode) {
+                aliases[use.providerName()]?.let { set("use", it) }
             }
-            (group.field("use-position")?.valueNode as? MappingNode)?.value?.forEach { position ->
-                val key = position.keyNode as ScalarNode
-                aliases[key.value]?.let { edits.replace(key, it) }
+            val positions = group.field("use-position")?.valueNode as? MappingNode ?: continue
+            for (position in positions.value) {
+                val name = (position.keyNode as ScalarNode).value
+                val alias = aliases[name] ?: continue
+                val value = (position.valueNode as ScalarNode).value
+                patch.replace(value.toIntOrNull() ?: value, "proxy-groups", index.toString(), key("use-position"), alias)
+                patch.delete("proxy-groups", index.toString(), key("use-position"), name)
             }
         }
-        val updated = StringBuilder(source)
-        var position = text.codePointCount(0, text.length)
-        var offset = text.length
-        for (edit in edits.sortedWith(compareByDescending<Edit> { it.start }.thenByDescending { it.end })) {
-            offset = text.offsetByCodePoints(offset, edit.end - position)
-            val left = text.offsetByCodePoints(offset, edit.start - edit.end)
-            updated.replace(start + left, start + offset, edit.text)
-            position = edit.start
-            offset = left
-        }
-        return updated.toString() to ProfileProviderNames(aliases)
+        return ProfileProviderNames(aliases)
     }
 
     private fun MappingNode.field(name: String): NodeTuple? = value.firstOrNull {
@@ -137,27 +127,6 @@ internal class ProfileProviderRewrite(private val source: String) {
         }
         else -> value
     }
-
-    private fun MutableList<Edit>.replace(node: Node, value: String) {
-        add(Edit(node.startMark.get().index, node.endMark.get().index, value))
-    }
-
-    private fun MutableList<Edit>.setField(field: NodeTuple?, name: String, value: String, additions: MutableList<String>) {
-        if (field == null) {
-            additions.add("$name: $value")
-        } else {
-            val key = field.keyNode
-            add(Edit(key.endMark.get().index, field.valueNode.contentEnd(), ": $value"))
-        }
-    }
-
-    private fun Node.contentEnd(): Int = when (this) {
-        is SequenceNode -> value.lastOrNull()?.contentEnd() ?: endMark.get().index
-        is MappingNode -> value.lastOrNull()?.valueNode?.contentEnd() ?: endMark.get().index
-        else -> endMark.get().index
-    }
-
-    private data class Edit(val start: Int, val end: Int, val text: String)
 
     companion object {
         private val coreOrder = compareBy<String> { String(it.toByteArray(Charsets.UTF_8), Charsets.ISO_8859_1) }

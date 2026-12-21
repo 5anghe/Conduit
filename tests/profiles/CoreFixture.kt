@@ -16,7 +16,8 @@ class CoreRpc(private val home: File) {
     var generatedRule: String? = null
     internal val providerOps = mutableListOf<Pair<String, ResourceKey>>()
     private val listeners = mutableSetOf<(JSONObject) -> Unit>()
-    var builds = 0
+    private var fellBack = false
+    var previews = 0
         private set
     var applications = 0
         private set
@@ -31,34 +32,36 @@ class CoreRpc(private val home: File) {
             (preservedSections + "rules").forEach(config::remove)
             result.put("config", config)
         }
-        "profile.build" -> {
-            builds++
-            val original = profile(params)
-            val overlay = params.getJSONObject("overlay")
-            for (key in preservedSections + "rules") original.opt(key)?.let { overlay.put(key, it) }
-            val output = File(home, params.getJSONObject("output").getString("file"))
-            output.writeText(buildString { yaml(overlay, 0) })
-            JSONObject().put("file", output.name)
+        "profile.preview" -> {
+            previews++
+            check(params.getBoolean("document"))
+            val original = parse(File(params.getJSONObject("compose").getJSONObject("source").getString("path")))
+            JSONObject().put("document", buildString { yaml(original, 0) })
         }
         "config.validate" -> JSONObject().put("issues", JSONArray().apply {
             if (profile(params).optBoolean("rejectParse")) put(JSONObject().put("message", "invalid fixture YAML"))
         })
         "config.apply" -> {
-            val original = if (params.has("profile")) profile(params) else parse(File(home, "config.yaml"))
-            val overlay = params.optJSONObject("overlay")
-            val config = overlay?.copyProfileJson()?.apply {
-                for (key in preservedSections) original.opt(key)?.let { put(key, it) }
-                val rules = optJSONArray("rules").resourceValues() + original.optJSONArray("rules").resourceValues()
-                if (rules.isNotEmpty()) put("rules", JSONArray(rules))
-            } ?: original
-            if (overlay != null) File(home, "config.yaml").writeText(config.toString())
+            val source = params.getJSONObject("source")
+            check(params.length() == 1 && source.length() == 1)
+            val setup = source.optJSONObject("whole") ?: source.getJSONObject("compose")
+            val recipe = if (source.has("compose")) setup.getJSONObject("compose") else null
+            val file = File((recipe?.getJSONObject("source") ?: setup).getString("path"))
+            check(file == File(home, "config.yaml").absoluteFile)
+            val config = parse(file)
+            if (recipe != null) {
+                val patch = recipe.getJSONArray("patch")
+                check(patch.length() > 0)
+                for (entry in patch.resourceRows()) applyPatch(config, entry)
+            }
             applied = config
-            appliedHost = params.getJSONObject("host")
+            appliedHost = setup.getJSONObject("host")
             applications++
             onApply(config)
             if (config.optBoolean("rejectApply")) throw CoreRpcException(JSONObject().put("message", "invalid fixture rules"))
-            selections = params.getJSONObject("selection").copyProfileJson()
-            mode = config.optString("mode", "rule")
+            fellBack = config.optBoolean("fallBackOnApply")
+            selections = if (fellBack) JSONObject() else setup.getJSONObject("selection").copyProfileJson()
+            mode = if (fellBack) "rule" else config.optString("mode", "rule")
             seq++
             JSONObject()
         }
@@ -68,6 +71,7 @@ class CoreRpc(private val home: File) {
             JSONObject()
         }
         "config.general" -> JSONObject().put("seq", seq).put("mode", mode).put("selections", selections)
+            .put("fellBack", fellBack)
         "provider.list" -> JSONObject().put("providers", providers)
         "provider.get" -> {
             val name = params.getString("name")
@@ -166,7 +170,29 @@ class CoreRpc(private val home: File) {
         }
     }
 
-    private fun JSONArray?.resourceValues(): List<Any> = if (this == null) emptyList() else (0 until length()).map(::get)
+    private fun applyPatch(config: JSONObject, entry: JSONObject) {
+        val path = entry.getString("path")
+        check(path.startsWith('/'))
+        val parts = path.drop(1).split('/').map { it.replace("~1", "/").replace("~0", "~") }
+        var parent: Any = config
+        for (key in parts.dropLast(1)) {
+            parent = when (parent) {
+                is JSONArray -> parent.get(key.toInt())
+                is JSONObject -> parent.get(key)
+                else -> error("Invalid patch path $path")
+            }
+        }
+        val key = parts.last()
+        when (entry.getString("op")) {
+            "delete" -> check((parent as JSONObject).remove(key) != null)
+            "replace" -> when (parent) {
+                is JSONObject -> parent.put(key, entry.get("value"))
+                is JSONArray -> parent.put(key.toInt(), entry.get("value"))
+                else -> error("Invalid patch path $path")
+            }
+            else -> error("Unexpected patch $entry")
+        }
+    }
 
     private companion object {
         val preservedSections = listOf("proxies", "proxy-groups", "sub-rules")

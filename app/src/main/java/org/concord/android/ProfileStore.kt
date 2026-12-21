@@ -214,6 +214,10 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         val next = saved?.copyProfileJson() ?: return
         val nextSeq = snapshot.optLong("seq", -1L)
         if (nextSeq < seq) return
+        if (snapshot.optBoolean("fellBack")) {
+            seq = nextSeq
+            return
+        }
         adoptSnapshot(next, snapshot)
         commit(next)
         seq = nextSeq
@@ -395,7 +399,9 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         next.remove("providers")
         next.put("manualMode", remembered?.takeIf { it.optString("yamlMode") == yamlMode }?.profileText("manualMode"))
         if (saved == null || isActive(next)) return activate(rpc, config, next, running, nodeContent)
-        profileProviderOverlay(config, next) { id, path, url, _ -> storage.isolatedProviderPath(id, path, url, false) }
+        ProfilePatch().isolateProviders(config, next, ProfileProviderNames()) { id, path, url, _ ->
+            storage.isolatedProviderPath(id, path, url, false)
+        }
         if (!next.optBoolean("storeSelected")) next.put("selection", JSONObject())
         // config.validate only parses YAML. The shared engine completes validation on activation.
         val lastGood = if (remembered?.optBoolean("unverified") == true) remembered.optJSONObject("lastGood") else remembered
@@ -473,9 +479,18 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
                           pauseBeforeApply: Boolean = false) {
         val original = original(profile)
         val conflicts = ProfileProviderNames.conflicts(config)
-        val overlay = profileProviderOverlay(config, profile, storage::isolatedProviderPath)
-            ?: if (conflicts.isEmpty()) null else config.copyProfileJson()
-        val params = JSONObject()
+        val patch = ProfilePatch()
+        val names = if (conflicts.isEmpty()) ProfileProviderNames() else {
+            val fallback = "无法准备同名资源的运行配置"
+            try {
+                val preview = JSONObject().put("compose", recipe(original)).put("document", true)
+                val document = call(rpc, "profile.preview", preview, fallback, details = false).getString("document")
+                ProfileProviderRewrite(document).rewrite(config, conflicts, patch)
+            } catch (_: Exception) {
+                throw ProfileException(fallback)
+            }
+        }
+        patch.isolateProviders(config, profile, names, storage::isolatedProviderPath)
         val oldSecret = secret
         val nextSecret = if (controller) config.optString("secret") else ""
         val cors = JSONObject()
@@ -485,28 +500,31 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         }
         val host = JSONObject().put("externalController", if (controller) config.optString("external-controller") else "")
             .put("secret", nextSecret).put("externalControllerCors", cors)
-        params.put("host", host).put("selection", selection)
+        val setup = JSONObject().put("host", host).put("selection", selection)
         val pause = if (pauseBeforeApply) ({ beforeActiveApply(rpc) }) else null
-        val (result, names) = withRuntimeProfile(rpc, original, overlay, conflicts) { source ->
-            if (overlay == null) storage.activate(source, pause) else {
-                params.put("profile", fileParams(source).getJSONObject("profile")).put("overlay", overlay)
-                pause?.invoke()
-            }
-            configuredSession = null
-            resourceState.clearConfiguration()
-            applySerial++
-            call(rpc, "config.apply", params, "核心无法应用配置", config.profileText("secret"))
+        val working = storage.activate(original, pause)
+        val source = if (patch.entries.length() == 0) {
+            JSONObject().put("whole", setup.put("path", working.absolutePath))
+        } else {
+            val compose = recipe(working).put("patch", patch.entries)
+            JSONObject().put("compose", setup.put("compose", compose))
         }
+        configuredSession = null
+        resourceState.clearConfiguration()
+        applySerial++
+        val result = call(rpc, "config.apply", JSONObject().put("source", source), "核心无法应用配置", config.profileText("secret"))
+        val applied = appliedSnapshot(rpc)
         secret = nextSecret
         configuredSession = rpc
         configuredRevision = profile.profileText("revision")
         resourceState.configured(profile, names)
         if (nodeContent != null) sideLoad(rpc, ResourceKey("proxy", SUBSCRIPTION_PROVIDER), nodeContent)
         val desired = mode(profile)
-        if (desired != profile.optString("yamlMode")) {
+        val restoreMode = desired != profile.optString("yamlMode")
+        if (restoreMode) {
             call(rpc, "config.patch", JSONObject().put("mode", desired), "无法恢复出站模式")
         }
-        val snapshot = call(rpc, "config.general", fallback = "无法读取已应用的配置")
+        val snapshot = if (nodeContent != null || restoreMode) appliedSnapshot(rpc) else applied
         liveSelection = selection.copyProfileJson()
         adoptSnapshot(profile, snapshot)
         seq = snapshot.optLong("seq", -1L)
@@ -514,26 +532,16 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         profile.remove("legacyResources")
     }
 
-    private fun withRuntimeProfile(rpc: CoreRpc, original: File, overlay: JSONObject?, conflicts: Set<String>,
-                                   apply: (File) -> JSONObject): Pair<JSONObject, ProfileProviderNames> {
-        if (overlay == null || conflicts.isEmpty()) return apply(original) to ProfileProviderNames()
-        val fallback = "无法准备同名资源的运行配置"
-        val runtime = File.createTempFile("android-runtime-", ".yaml", home)
-        try {
-            val (text, names) = try {
-                val params = fileParams(original).put("overlay", JSONObject())
-                    .put("output", JSONObject().put("file", runtime.name))
-                call(rpc, "profile.build", params, fallback, details = false)
-                ProfileProviderRewrite(runtime.readText()).rewrite(overlay, conflicts)
-            } catch (_: Exception) {
-                throw ProfileException(fallback)
-            }
-            runtime.writeText(text)
-            return apply(runtime) to names
-        } finally {
-            runtime.delete()
+    private fun appliedSnapshot(rpc: CoreRpc): JSONObject {
+        val snapshot = call(rpc, "config.general", fallback = "无法读取已应用的配置")
+        if (snapshot.optBoolean("fellBack")) {
+            seq = snapshot.optLong("seq", -1L)
+            throw ProfileException("核心拒绝了配置，已回退到默认配置")
         }
+        return snapshot
     }
+
+    private fun recipe(file: File) = JSONObject().put("source", JSONObject().put("path", file.absolutePath))
 
     private fun readScope(rpc: CoreRpc, args: JSONObject): AppScope = withStage { file ->
         storage.readDocument(args, file)

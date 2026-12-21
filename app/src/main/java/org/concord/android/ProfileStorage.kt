@@ -162,8 +162,10 @@ internal class ProfileStorage(private val context: Context) {
         }
     }
 
-    fun activate(file: File, beforeReplace: (() -> Unit)? = null) =
+    fun activate(file: File, beforeReplace: (() -> Unit)? = null): File {
         write(working, beforeReplace) { output -> file.inputStream().use { it.copyTo(output) } }
+        return working
+    }
 
     fun clearWorking() {
         if (working.exists() && !working.delete()) throw IOException("无法移除工作配置")
