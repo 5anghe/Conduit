@@ -162,8 +162,8 @@ internal class ProfileStorage(private val context: Context) {
         }
     }
 
-    fun activate(file: File, beforeReplace: (() -> Unit)? = null): File {
-        write(working, beforeReplace) { output -> file.inputStream().use { it.copyTo(output) } }
+    fun activate(runtime: RuntimeProfile, beforeReplace: (() -> Unit)? = null): File {
+        write(working, beforeReplace, runtime.write)
         return working
     }
 
