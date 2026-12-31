@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "concord-net/concord"
 CA_ACTION = ".github/actions/ca-bundle/action.yml"
+CA_SCRIPT = "tool/fetch_ca_bundle.sh"
 TOOLCHAIN = "rust-toolchain.toml"
 NUMBER = r"(?:0|[1-9][0-9]*)"
 PIN_FIELDS = {
@@ -141,8 +142,29 @@ def changes_core(base, head):
     return changed
 
 
-def ca_pins(action):
-    """Match only the official composite action's named steps and literal env entries."""
+def script_ca_pins(script):
+    """Read the helper's leading literal assignments without executing upstream shell code."""
+    pins = {}
+    for line in script.splitlines():
+        line = line.partition(" #")[0].rstrip()
+        if not line or line.startswith("#") or line == "set -euo pipefail":
+            continue
+        if len(pins) == 2:
+            # Ignore the download logic, but reject later reassignments of either pin.
+            if re.match(r"\s*(?:export\s+)?(?:name|sha256)\+?=", line):
+                raise ValueError(f"Duplicate CA assignment in {CA_SCRIPT}")
+            continue
+        entry = re.fullmatch(r'''(name|sha256)=(['"]?)([A-Za-z0-9.-]+)\2''', line)
+        if not entry or entry[1] in pins:
+            raise ValueError(f"Invalid or duplicate CA assignment in {CA_SCRIPT}")
+        pins[entry[1]] = entry[3]
+    if len(pins) != 2:
+        raise ValueError(f"Missing CA pins in {CA_SCRIPT}")
+    return pins["name"], pins["sha256"]
+
+
+def ca_pins(action, script=None):
+    """Accept exactly one source: the composite action's env or its CA helper invocation."""
     def blocks(text, header, indent):
         return re.findall(rf"^{header}\n((?:{' ' * indent}[^\n]*\n)*)", text, re.M)
 
@@ -152,10 +174,16 @@ def ca_pins(action):
     if len(sections) != 1:
         raise ValueError(f"Unexpected composite step layout in {CA_ACTION}")
     envs = []
+    calls = 0
     for step in blocks(sections[0], r"    - name: [^\n]+", 6):
         envs.extend(env for env in blocks(step, "      env:", 8) if "CA_BUNDLE" in env)
-    if len(envs) != 1:
-        raise ValueError(f"Expected CA pins in one step's env in {CA_ACTION}")
+        calls += len(re.findall(rf"^      run: bash {re.escape(CA_SCRIPT)}(?:[ \t]|$)", step, re.M))
+    if len(envs) + calls != 1:
+        raise ValueError(f"Expected one CA pin source in {CA_ACTION}")
+    if calls:
+        if script is None:
+            raise ValueError(f"Missing archive member: {CA_SCRIPT}")
+        return script_ca_pins(script)
 
     pins = {}
     for line in envs[0].splitlines():
@@ -171,7 +199,8 @@ def ca_pins(action):
 def candidate_pin(revision):
     source = fetch("codeload.github.com", f"/{REPOSITORY}/tar.gz/{revision}")
     prefix = f"concord-{revision}/"
-    wanted = {prefix + CA_ACTION, prefix + TOOLCHAIN}
+    required = {prefix + CA_ACTION, prefix + TOOLCHAIN}
+    wanted = required | {prefix + CA_SCRIPT}
     contents = {}
     with (
         gzip.GzipFile(fileobj=io.BytesIO(source)) as unpacked,
@@ -182,13 +211,13 @@ def candidate_pin(revision):
                 if not member.isfile() or member.name in contents:
                     raise ValueError(f"Expected one regular archive member at {member.name}")
                 with archive.extractfile(member) as stream:
-                    contents[member.name] = stream.read()
+                    contents[member.name] = stream.read().decode("utf-8")
         # A tar end marker can arrive before gzip has checked its CRC and length trailer.
         unpacked.read()
-    if missing := wanted - contents.keys():
+    if missing := required - contents.keys():
         raise ValueError(f"Missing archive member: {', '.join(sorted(missing))}")
-    bundle, ca_hash = ca_pins(contents[prefix + CA_ACTION].decode("utf-8"))
-    toolchain = tomllib.loads(contents[prefix + TOOLCHAIN].decode("utf-8"))
+    bundle, ca_hash = ca_pins(contents[prefix + CA_ACTION], contents.get(prefix + CA_SCRIPT))
+    toolchain = tomllib.loads(contents[prefix + TOOLCHAIN])
     pin = {
         "revision": revision,
         "sourceSha256": hashlib.sha256(source).hexdigest(),

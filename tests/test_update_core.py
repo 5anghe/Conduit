@@ -26,6 +26,7 @@ REF = f"{API}/git/ref/heads/main"
 COMPARE = f"{API}/compare/{BASE}...{HEAD}?per_page=1"
 SOURCE = f"https://codeload.github.com/concord-net/concord/tar.gz/{HEAD}"
 CA_PATH = ".github/actions/ca-bundle/action.yml"
+CA_SCRIPT_PATH = "tool/fetch_ca_bundle.sh"
 PIN = {
     "revision": BASE,
     "sourceSha256": "3" * 64,
@@ -47,6 +48,27 @@ runs:
         CA_BUNDLE: this is shell text
         CA_BUNDLE_SHA256: this is shell text too
 """
+SCRIPT_ACTION = """name: ca-bundle
+runs:
+  using: composite
+  steps:
+    - name: Cache CA certificates
+      with:
+        key: ca-${{ hashFiles('tool/fetch_ca_bundle.sh') }}
+    - name: Install CA certificates
+      shell: bash
+      run: bash tool/fetch_ca_bundle.sh "$RUNNER_TEMP/ca"
+"""
+CA_SCRIPT = f"""#!/usr/bin/env bash
+set -euo pipefail
+
+# Pinned by hash.
+name={CA_NAME}
+sha256={CA_HASH}
+
+bundle=$folder/$name
+echo "$sha256  $bundle" | sha256sum -c - >/dev/null
+"""
 TOOLCHAIN = "[other]\nchannel = 'nightly'\n[toolchain]\nchannel = '1.101.2' # stable\n"
 
 
@@ -59,6 +81,10 @@ def archive(action=ACTION, toolchain=TOOLCHAIN, revision=HEAD, extra=()):
             member.size = len(data)
             tar.addfile(member, io.BytesIO(data))
     return output.getvalue()
+
+
+def script_archive(script=CA_SCRIPT, action=SCRIPT_ACTION):
+    return archive(action=action, extra=((CA_SCRIPT_PATH, script),))
 
 
 class UpdateCoreTests(unittest.TestCase):
@@ -154,8 +180,13 @@ class UpdateCoreTests(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
     def test_ca_action_updates_both_files_from_one_pinned_download(self):
-        source = archive()
-        self.core_change()
+        self.check_ca_update(archive(), CA_PATH)
+
+    def test_ca_helper_pins_come_from_the_same_archive(self):
+        self.check_ca_update(script_archive(), CA_SCRIPT_PATH)
+
+    def check_ca_update(self, source, changed_path):
+        self.comparison(files=[{"filename": changed_path, "status": "modified"}])
         self.reply(SOURCE, source)
         output = self.run_update(0)
         for value in (BASE, HEAD, "0.3.1+6", "0.3.2+7"):
@@ -259,6 +290,7 @@ class UpdateCoreTests(unittest.TestCase):
 
     def test_invalid_archive_or_pin_data_preserves_files(self):
         split_env = ACTION.replace("        CA_BUNDLE_SHA256:", "    - name: Other step\n      env:\n        CA_BUNDLE_SHA256:", 1)
+        helper_step = '    - name: Install CA\n      run: bash tool/fetch_ca_bundle.sh "$RUNNER_TEMP/ca"\n'
         cases = {
             "corrupt archive": b"invalid",
             "missing gzip trailer": archive()[:-8],
@@ -270,6 +302,17 @@ class UpdateCoreTests(unittest.TestCase):
             "bad CA hash": archive(action=ACTION.replace(CA_HASH, "0" * 63)),
             "duplicate pin": archive(action=ACTION.replace("      run: |", f"        CA_BUNDLE: {CA_NAME}\n      run: |")),
             "shell text only": archive(action=ACTION.replace("      env:", "      run: |")),
+            "missing helper": archive(action=SCRIPT_ACTION),
+            "duplicate helper": archive(action=SCRIPT_ACTION, extra=((CA_SCRIPT_PATH, CA_SCRIPT),) * 2),
+            "cache reference only": script_archive(action=SCRIPT_ACTION.replace("run: bash", "run: echo")),
+            "env and helper": script_archive(action=ACTION + helper_step),
+            "multiple helper calls": script_archive(action=SCRIPT_ACTION + helper_step),
+            "missing helper hash": script_archive(f"name={CA_NAME}\n"),
+            "duplicate helper hash": script_archive(CA_SCRIPT + f"sha256={CA_HASH}\n"),
+            "dynamic helper name": script_archive(CA_SCRIPT.replace(CA_NAME, "$(get_name)")),
+            "impossible helper date": script_archive(CA_SCRIPT.replace(CA_NAME, "cacert-2026-02-30.pem")),
+            "short helper hash": script_archive(CA_SCRIPT.replace(CA_HASH, CA_HASH[:-1])),
+            "assignments in heredoc": script_archive("cat <<EOF\n" + CA_SCRIPT + "EOF\n"),
             "floating Rust": archive(toolchain="[toolchain]\nchannel = 'stable'"),
             "prerelease Rust": archive(toolchain="[toolchain]\nchannel = '1.101.2-beta.1'"),
             "wrong TOML table": archive(toolchain="[other]\nchannel = '1.101.2'"),
