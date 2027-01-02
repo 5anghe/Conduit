@@ -15,6 +15,7 @@ class CoreRpc(private val home: File) {
     var applied = JSONObject()
     lateinit var appliedHost: JSONObject
         private set
+    val decodedInputs = mutableListOf<String>()
     var providers = JSONArray()
     var generatedRule: String? = null
     internal val providerOps = mutableListOf<Pair<String, ResourceKey>>()
@@ -25,14 +26,6 @@ class CoreRpc(private val home: File) {
     var onApply: (JSONObject) -> Unit = {}
 
     fun call(method: String, params: JSONObject = JSONObject()): JSONObject = when (method) {
-        "profile.inspect" -> {
-            val config = profile(params)
-            val result = JSONObject().put("proxyGroups", config.optJSONArray("proxy-groups")?.length() ?: 0)
-                .put("proxies", config.optJSONArray("proxies")?.length() ?: 0)
-                .put("rules", config.optJSONArray("rules")?.length() ?: 0)
-            (preservedSections + "rules").forEach(config::remove)
-            result.put("config", config)
-        }
         "config.validate" -> JSONObject().put("issues", JSONArray().apply {
             if (profile(params).optBoolean("rejectParse")) put(JSONObject().put("message", "invalid fixture YAML"))
         })
@@ -68,7 +61,20 @@ class CoreRpc(private val home: File) {
             if (selected.optString("type") == "inline") throw CoreRpcException(JSONObject().put("message", "provider not found"))
             JSONObject().put("type", key.kind).put("name", name)
         }
-        "convert.subscription" -> JSONObject().put("proxies", JSONArray().put(JSONObject().put("name", "node")))
+        "convert.decodeLinks" -> {
+            val input = params.getJSONArray("lines")
+            check(params.length() == 1 && input.length() == 1)
+            val text = input.getString(0)
+            decodedInputs.add(text)
+            val links = if ("://" in text) text else runCatching {
+                java.util.Base64.getMimeDecoder().decode(text).decodeToString()
+            }.getOrDefault("")
+            val nodes = JSONArray()
+            for (link in links.lineSequence()) {
+                if (link.startsWith("ss://")) nodes.put(JSONObject().put("name", link.substringAfter('#')))
+            }
+            JSONObject().put("results", JSONArray().put(nodes))
+        }
         "provider.update", "provider.sideLoad" -> providerOperation(method, params)
         "geo.update" -> {
             val key = ResourceKey("geo", params.getString("type"))
@@ -125,10 +131,6 @@ class CoreRpc(private val home: File) {
         config.apply { if (!has("tun")) put("tun", JSONObject()) }
     } catch (_: Exception) {
         throw CoreRpcException(JSONObject().put("message", "invalid fixture document"))
-    }
-
-    private companion object {
-        val preservedSections = listOf("proxies", "proxy-groups", "sub-rules")
     }
 }
 

@@ -98,7 +98,7 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
     fun apply(rpc: CoreRpc): JSONObject {
         check(pending == null)
         val profile = requireProfile().copyProfileJson()
-        val config = inspect(rpc, original(profile)).getJSONObject("config")
+        val config = ProfileYaml.config(original(profile))
         profile.put("resources", ProfileResources.declared(config)).remove("providers")
         val scope = scopes.effective(desiredScope(profile))
         configure(rpc, config, profile, true)
@@ -146,11 +146,11 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
             }
             "scope" -> {
                 activeTarget(args)
-                changeScope(rpc, if (args.optBoolean("followYaml")) null else scopes.fromArgs(args), running)
+                changeScope(if (args.optBoolean("followYaml")) null else scopes.fromArgs(args), running)
             }
             "importScope" -> {
                 activeTarget(args)
-                changeScope(rpc, readScope(rpc, args), running)
+                changeScope(readScope(args), running)
             }
             "exportScope" -> {
                 storage.writeDocument(args, desiredScope(activeTarget(args)).document())
@@ -173,7 +173,7 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         }
     }
 
-    fun previewScope(rpc: CoreRpc, uri: String): JSONObject = readScope(rpc, JSONObject().put("uri", uri)).json()
+    fun previewScope(uri: String): JSONObject = readScope(JSONObject().put("uri", uri)).json()
 
     fun syncResources(rpc: CoreRpc) {
         val profile = saved ?: return
@@ -241,7 +241,7 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         }
         val restored = try {
             val previous = change.previous.copyProfileJson()
-            val config = inspect(rpc, original(previous)).getJSONObject("config")
+            val config = ProfileYaml.config(original(previous))
             val scope = scopes.effective(desiredScope(previous))
             if (change.previousPicks != null) configure(rpc, config, previous, true, change.previousPicks)
             activeScope = scope
@@ -266,7 +266,7 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         withStage { file ->
             storage.readDocument(args, file)
             val inspected = inspectSubscription(rpc, file)
-            val candidateSecret = inspected?.getJSONObject("config")?.profileText("secret")
+            val candidateSecret = inspected?.profileText("secret")
             val name = args.profileText("name")?.let { displayName(it, candidateSecret) }?.ifBlank { null }
                 ?: previous?.profileText("name") ?: "配置.yaml"
             if (previous != null && previous.profileText("name") == name &&
@@ -275,7 +275,7 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
             }
             val next = newRevision(previous, name, if (previous == null) requestId(args) else null)
             if (previous?.has("url") == true) next.put("localVersion", true).put("autoUpdate", false)
-            if (inspected == null || subscriptions.isNodeYaml(file, inspected)) {
+            if (inspected == null) {
                 installNodeData(rpc, file, next, previous, running)
             } else install(rpc, file, next, inspected, running)
         }
@@ -333,25 +333,23 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
             val next = recordCheck(newRevision(previous, previous?.profileText("name") ?: url.host, requestId), response, checkedAt)
                 .put("url", url.toExternalForm()).put("localVersion", false).put("bodyDigest", bodyDigest)
             val inspected = inspectSubscription(rpc, downloaded)
-            if (inspected == null || subscriptions.isNodeYaml(downloaded, inspected)) {
+            if (inspected == null) {
                 installNodeData(rpc, downloaded, next, previous, running, url)
             } else install(rpc, downloaded, next, inspected, running)
         }
 
     private fun installNodeData(rpc: CoreRpc, document: File, next: JSONObject,
                                 previous: JSONObject?, running: Boolean, url: URL? = null): JSONObject? = withStage { template ->
-        val converted = call(rpc, "convert.subscription", fileParams(document), "文件中没有可用节点", details = false)
-        if ((converted.optJSONArray("proxies")?.length() ?: 0) == 0) throw ProfileException("文件中没有可用节点")
         val cache = storage.nodeCache(template)
         val oldSecret = previous?.takeIf { it.has("nodeCache") }?.let {
-            inspect(rpc, original(it)).getJSONObject("config").profileText("secret")
+            ProfileYaml.config(original(it)).profileText("secret")
         }
         template.writeText(subscriptions.nodeConfig(url, cache, oldSecret))
         storage.sync(document)
         next.put("nodeCache", cache).put("documentRevision", document.name).put("autoUpdate", false)
         storage.seedProvider(cache, document)
         try {
-            install(rpc, template, next, inspect(rpc, template), running, document)
+            install(rpc, template, next, ProfileYaml.config(template), running, document)
         } catch (failure: Exception) {
             storage.discard(template.name, cache)
             throw failure
@@ -375,17 +373,22 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
 
     private fun inspectSubscription(rpc: CoreRpc, file: File): JSONObject? {
         try {
-            return inspect(rpc, file)
+            return ProfileYaml.subscription(file)
         } catch (invalid: ProfileException) {
             val first = file.bufferedReader().useLines { lines -> lines.firstOrNull { it.isNotBlank() } }.orEmpty().trim()
-            if (!LINK_LINE.matches(first) && !BASE64_LINE.matches(first)) throw invalid
-            return null
+            if (first == "---" || (!LINK_LINE.matches(first) && !BASE64_LINE.matches(first))) throw invalid
         }
+
+        // Decode the complete payload together so folded Base64 and duplicate node names work.
+        val params = JSONObject().put("lines", JSONArray().put(resourceText(file)))
+        val decoded = call(rpc, "convert.decodeLinks", params, "文件中没有可用节点", details = false)
+        val proxies = decoded.optJSONArray("results")?.optJSONArray(0)
+        if (proxies == null || proxies.length() == 0) throw ProfileException("文件中没有可用节点")
+        return null
     }
 
-    private fun install(rpc: CoreRpc, file: File, next: JSONObject, result: JSONObject, running: Boolean,
+    private fun install(rpc: CoreRpc, file: File, next: JSONObject, config: JSONObject, running: Boolean,
                         nodeContent: File? = null): JSONObject? {
-        val config = result.getJSONObject("config")
         val validation = call(rpc, "config.validate", fileParams(file), "配置校验失败", config.profileText("secret"))
         validation.optJSONArray("issues")?.optJSONObject(0)?.let { throw issue(it, "配置校验失败", config.profileText("secret")) }
         storage.sync(file)
@@ -416,7 +419,7 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         val next = target.copyProfileJson()
         val appliedBefore = applySerial
         return try {
-            val config = inspect(rpc, original(next)).getJSONObject("config")
+            val config = ProfileYaml.config(original(next))
             activate(rpc, config, next, running, deleting = deleting)
         } catch (failure: ProfileRecoveryException) {
             throw failure
@@ -462,7 +465,7 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
                 storage.clearWorking()
             } else {
                 val copy = previous.copyProfileJson()
-                val config = inspect(rpc, original(copy)).getJSONObject("config")
+                val config = ProfileYaml.config(original(copy))
                 configure(rpc, config, copy, running, if (running) previousPicks else savedPicks(copy))
             }
         } catch (_: Exception) {
@@ -525,9 +528,9 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         return snapshot
     }
 
-    private fun readScope(rpc: CoreRpc, args: JSONObject): AppScope = withStage { file ->
+    private fun readScope(args: JSONObject): AppScope = withStage { file ->
         storage.readDocument(args, file)
-        val config = inspect(rpc, file).getJSONObject("config")
+        val config = ProfileYaml.config(file)
         val keys = listOf("include-package", "exclude-package")
         val fragment = keys.filter { config.has(it) }
         val tun = config.getJSONObject("tun")
@@ -536,12 +539,12 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         scopes.fromTun(JSONObject().apply { for (key in fragment) put(key, config.get(key)) })
     }
 
-    private fun changeScope(rpc: CoreRpc, scope: AppScope?, running: Boolean): JSONObject? {
+    private fun changeScope(scope: AppScope?, running: Boolean): JSONObject? {
         val before = requireProfile()
         val next = before.copyProfileJson().put("localScope", scope?.json())
         val selected = scopes.effective(desiredScope(next))
         val effective = if (running && activeScope != selected) {
-            effectiveConfig(inspect(rpc, original(before)).getJSONObject("config"), next, selected)
+            effectiveConfig(ProfileYaml.config(original(before)), next, selected)
         } else null
         if (effective == null) commit(next) else pending = Change(next, before, null, null, selected)
         return effective
@@ -618,7 +621,7 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
     private fun prepareResources(rpc: CoreRpc, profile: JSONObject, running: Boolean) {
         if (running && !hasConfiguration(rpc, profile)) throw ProfileException("当前配置尚未应用，请重新连接 VPN")
         if (profile.has("resources") && hasConfiguration(rpc, profile)) return
-        val config = inspect(rpc, original(profile)).getJSONObject("config")
+        val config = ProfileYaml.config(original(profile))
         val next = profile.copyProfileJson().put("resources", ProfileResources.declared(config))
         next.remove("providers")
         if (!running && !hasConfiguration(rpc, next)) configure(rpc, config, next, false)
@@ -650,10 +653,14 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
         }
     }
 
+    private fun resourceText(file: File): String = try {
+        InputStreamReader(file.inputStream(), Charsets.UTF_8.newDecoder()).use { it.readText() }
+    } catch (_: Exception) {
+        throw ProfileException("资源文件必须使用 UTF-8 编码")
+    }
+
     private fun sideLoad(rpc: CoreRpc, key: ResourceKey, file: File) {
-        val text = try { InputStreamReader(file.inputStream(), Charsets.UTF_8.newDecoder()).use { it.readText() } }
-        catch (_: Exception) { throw ProfileException("资源文件必须使用 UTF-8 编码") }
-        call(rpc, "provider.sideLoad", resourceParams(rpc, key).put("data", text), key.failure(), details = false)
+        call(rpc, "provider.sideLoad", resourceParams(rpc, key).put("data", resourceText(file)), key.failure(), details = false)
     }
 
     private fun resourceParams(rpc: CoreRpc, key: ResourceKey): JSONObject {
@@ -680,11 +687,6 @@ class ProfileStore(val context: Context, private val beforeActiveApply: (CoreRpc
             put("mode", mode(profile))
             scope.putInto(getJSONObject("tun"))
         }
-
-    private fun inspect(rpc: CoreRpc, file: File): JSONObject {
-        if (file.length() == 0L) throw ProfileException("文件没有配置内容")
-        return call(rpc, "profile.inspect", fileParams(file), "无法解析配置文件")
-    }
 
     private fun original(profile: JSONObject): File = storage.original(profile.getString("revision"))
 

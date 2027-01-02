@@ -79,31 +79,6 @@ internal class ProfileSubscription(private val context: Context) {
             .toString(2) + "\n"
     }
 
-    // The core has already parsed this file. Match just a proxies-only root without treating an
-    // explicitly written default (for example mode: rule) as absent from a full profile.
-    fun isNodeYaml(file: File, inspected: JSONObject): Boolean {
-        if (inspected.optInt("proxyGroups") != 0 || inspected.optInt("rules") != 0) return false
-        return file.bufferedReader().useLines { lines ->
-            val content = lines.map { it.removePrefix("\uFEFF") }.filter { line ->
-                val value = line.trim()
-                value.isNotEmpty() && !value.startsWith('#') && !value.startsWith('%') &&
-                    value != "---" && value != "..." && !value.startsWith("--- #") && !value.startsWith("... #")
-            }.iterator()
-            if (!content.hasNext()) return@useLines false
-            val header = content.next()
-            val root = header.trimStart()
-            if (root.startsWith('{')) return@useLines try {
-                JSONObject(file.readText().trimStart('\uFEFF')).let { it.length() == 1 && it.has("proxies") }
-            } catch (_: Exception) { false }
-            if (!proxyHeader.matches(root)) return@useLines false
-            val indent = header.length - root.length
-            content.asSequence().all { line ->
-                val item = line.trimStart()
-                line.length - item.length > indent || item == "-" || item.startsWith("- ") || item.startsWith("-\t")
-            }
-        }
-    }
-
     @Suppress("DEPRECATION") // The VPN may be the active network for this process.
     private fun connection(url: URL): HttpURLConnection {
         val manager = context.getSystemService(ConnectivityManager::class.java)
@@ -123,8 +98,4 @@ internal class ProfileSubscription(private val context: Context) {
     private fun hours(header: String?): Long? = header?.trim()?.toLongOrNull()?.takeIf {
         it > 0 && it <= Long.MAX_VALUE / TimeUnit.HOURS.toMillis(1)
     }?.let(TimeUnit.HOURS::toMillis)
-
-    private companion object {
-        val proxyHeader = Regex("""^(?:proxies|'proxies'|"proxies")\s*:.*$""")
-    }
 }

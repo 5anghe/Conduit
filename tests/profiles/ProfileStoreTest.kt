@@ -13,6 +13,8 @@ fun main() {
     sandbox(::migrationAndStreamedExport)
     sandbox(::selectionAndRollback)
     sandbox(::applySourceAndFallback)
+    sandbox(::localProfileSettings)
+    sandbox(::nodeDocuments)
     sandbox(::mergedProviderSettings)
     sandbox(::externalControllerSettings)
     sandbox(::listenerWarnings)
@@ -26,7 +28,7 @@ fun main() {
     sandbox(::ambiguousResourceStatusMigration)
     sandbox(::concurrentOrder)
     resourceStatusPages()
-    println("16 profile store tests passed")
+    println("18 profile store tests passed")
 }
 
 private fun migrationAndStreamedExport(fixture: Fixture) = with(fixture) {
@@ -113,6 +115,57 @@ private fun applySourceAndFallback(fixture: Fixture) = with(fixture) {
     check(export(first).contentEquals(original.toByteArray()))
 }
 
+private fun localProfileSettings(fixture: Fixture) = with(fixture) {
+    val original = """
+        ---
+        mode: direct
+        profile: {store-selected: false}
+        dns: {enable: true, listen: '127.0.0.1:1053'}
+        tun:
+          mtu: 1432
+          auto-route: false
+          dns-hijack: ['any:53']
+          route-address: [192.0.2.0/24]
+          exclude-package: [org.example.one]
+        rules: ["MATCH,DIRECT"]
+    """.trimIndent()
+    command("addProfileFile", document(original))
+    reload()
+    val effective = store.apply(core)
+    val tun = effective.getJSONObject("tun")
+    check(tun.getInt("mtu") == 1432 && !tun.getBoolean("auto-route"))
+    check(tun.getJSONArray("dns-hijack").getString(0) == "any:53")
+    check(tun.getJSONArray("route-address").getString(0) == "192.0.2.0/24")
+    check(tun.getJSONArray("exclude-package").getString(0) == "org.example.one")
+    check(effective.getJSONObject("dns").getString("listen") == "127.0.0.1:1053")
+    check(!effective.getJSONObject("profile").getBoolean("store-selected"))
+    check(!effective.has("rules") && core.applied.getJSONArray("rules").getString(0) == "MATCH,DIRECT")
+    val scope = store.previewScope(document("include-package: [org.example.one]").getString("uri"))
+    check(scope.getString("scope") == "allow")
+    expectProfileFailure { store.previewScope(document("tun: {exclude-package: [a]}\ninclude-package: [b]").getString("uri")) }
+    check(export(active()).contentEquals(original.toByteArray()))
+}
+
+private fun nodeDocuments(fixture: Fixture) = with(fixture) {
+    val nodes = "---\nproxies: [{name: local, type: direct}]\n"
+    command("addProfileFile", document(nodes))
+    val first = active()
+    check(core.applied.getJSONObject("proxy-providers").has(SUBSCRIPTION_PROVIDER))
+    check(export(first).contentEquals(nodes.toByteArray()))
+    command("replaceProfileFile", document(nodes + "mode: rule\n").put("profileId", first))
+    check(core.applied.has("proxies") && !core.applied.has("proxy-providers"))
+    check(core.decodedInputs.isEmpty())
+
+    val links = "ss://YWVzLTI1Ni1nY206dGVzdA@example.com:443#one\nss://YWVzLTI1Ni1nY206dGVzdA@example.org:443#two"
+    command("replaceProfileFile", document(links).put("profileId", first))
+    check(core.decodedInputs.single() == links)
+    check(core.applied.getJSONObject("proxy-providers").has(SUBSCRIPTION_PROVIDER))
+    for (invalid in listOf("proxies: []", "proxies: [bad]", "unknown://bad", "proxies: [")) {
+        expectProfileFailure { command("replaceProfileFile", document(invalid).put("profileId", first)) }
+    }
+    check(export(first).contentEquals(links.toByteArray()))
+}
+
 private fun mergedProviderSettings(fixture: Fixture) = with(fixture) {
     val original = """
         defaults: &defaults {type: file, path: nodes.yaml}
@@ -164,6 +217,10 @@ private fun externalControllerSettings(fixture: Fixture) = with(fixture) {
     val origins = cors.getJSONArray("allowOrigins")
     check(origins.length() == 1 && origins.getString(0) == origin)
     check(!cors.getBoolean("allowPrivateNetwork"))
+
+    command("replaceProfileFile", document("external-controller: $address\nsecret: null\n").put("profileId", active()))
+    store.apply(core)
+    check(core.appliedHost.getString("secret").isEmpty() && !core.applied.has("secret"))
 }
 
 private fun listenerWarnings(fixture: Fixture) = with(fixture) {
@@ -323,13 +380,14 @@ private fun conditionalUpdatesAndLastGood(fixture: Fixture) = with(fixture) {
         responses["/a"] = "a1" to firstBody
         val secondBody = "{\"mode\":\"global\",\"rules\":[\"MATCH,DIRECT\"]}"
         responses["/b"] = "b1" to secondBody
-        val nodeBody = java.util.Base64.getEncoder().encodeToString("ss://stub@example.com:443#node".toByteArray()) + "\r\n"
+        val nodeBody = java.util.Base64.getEncoder().encodeToString("ss://YWVzLTI1Ni1nY206dGVzdA@example.com:443#node".toByteArray()) + "\r\n"
         responses["/node"] = "n1" to nodeBody
         command("addProfileUrl", url("/a"))
         val first = active()
         command("addProfileUrl", url("/b"), true)
         val second = order().last()
         command("addProfileUrl", url("/node"), true)
+        check(core.decodedInputs.single() == nodeBody)
         val nodes = order().last()
         check(active() == first && core.applications == 1)
         check(export(nodes).contentEquals(nodeBody.toByteArray()))

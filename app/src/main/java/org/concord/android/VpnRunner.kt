@@ -737,7 +737,7 @@ class VpnRunner : VpnService() {
         var preview: JSONObject? = null
         var error = ""
         try {
-            preview = profiles.previewScope(openSession(), uri)
+            preview = profiles.previewScope(uri)
         } catch (e: Exception) {
             error = failure(e, "无法预览分应用名单")
         } catch (_: LinkageError) {

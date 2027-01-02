@@ -240,49 +240,44 @@ internal class ProxyPage : Closeable {
         if (targets.isEmpty()) throw ProfileException("当前策略组没有可测速的节点")
         feed.testError = null
         feed.testVersion++
-        val run = TestRun(feed, group.name, proxy)
+        val run = TestRun(feed, group.name, proxy, targets.size)
         feed.test = run
-        val params = JSONObject().put("timeout", TEST_TIMEOUT)
-        if (group.url.isNotEmpty()) params.put("url", group.url)
-        group.expected?.takeIf(String::isNotEmpty)?.let { params.put("expected", it) }
         monitor(run)
-        run.executor.execute {
-            try {
-                if (proxy != null) {
-                    val result = feed.core.call("delay.test", params.put("proxy", proxy))
-                    recordTest(run, group.name, result)
-                    synchronized(lock) { finishTest(feed, run) }
-                } else {
-                    params.put("proxies", JSONArray(targets)).put("concurrency", 16)
-                    val subscription = feed.core.watch("delay.run", params) { data ->
-                        when {
-                            data.optBoolean("resync") -> synchronized(lock) { finishTest(feed, run, "测速结果传输已中断") }
-                            data.optString("type") == "done" -> synchronized(lock) { finishTest(feed, run) }
-                            data.optString("type") == "result" -> recordTest(run, group.name, data)
+        // Keep only the active calls queued, even for a group with thousands of members.
+        val pending = targets.iterator()
+        repeat(minOf(TEST_CONCURRENCY, targets.size)) {
+            run.executor.execute {
+                try {
+                    val params = JSONObject().put("timeout", TEST_TIMEOUT)
+                    if (group.url.isNotEmpty()) params.put("url", group.url)
+                    group.expected?.takeIf(String::isNotEmpty)?.let { params.put("expected", it) }
+                    while (true) {
+                        val name = synchronized(lock) {
+                            if (feed.test !== run || !pending.hasNext()) return@execute
+                            pending.next()
                         }
+                        val result = feed.core.call("delay.test", params.put("proxy", name))
+                        recordTest(run, result)
                     }
-                    synchronized(lock) {
-                        if (feed.test === run) run.subscription = subscription else subscription.close()
-                    }
+                } catch (_: Exception) {
+                    finishTest(feed, run, "无法完成测速，请重试")
                 }
-            } catch (_: Exception) {
-                synchronized(lock) { finishTest(feed, run, "无法完成测速，请重试") }
             }
         }
     }
 
-    private fun recordTest(run: TestRun, group: String, data: JSONObject) = synchronized(lock) {
+    private fun recordTest(run: TestRun, data: JSONObject) = synchronized(lock) {
         val feed = run.feed
         if (!isCurrent(feed) || feed.test !== run) return@synchronized
         val name = data.getString("name")
-        feed.delays.getOrPut(group) { mutableMapOf() }[name] = Delay(System.currentTimeMillis(), data.getInt("value"))
+        feed.delays.getOrPut(run.group) { mutableMapOf() }[name] = Delay(System.currentTimeMillis(), data.getInt("value"))
         feed.testVersion++
-        monitor(run)
+        if (--run.remaining == 0) finishTest(feed, run) else monitor(run)
     }
 
     private fun monitor(run: TestRun) {
         main.removeCallbacks(run.expired)
-        // The pinned RPC has no stream-end notification when the engine stops before `done`.
+        // Expire stalled calls, not a long batch that is still returning results.
         main.postDelayed(run.expired, TEST_TIMEOUT * 3L)
     }
 
@@ -293,7 +288,6 @@ internal class ProxyPage : Closeable {
         feed.testError = error
         feed.testVersion++
         main.removeCallbacks(run.expired)
-        run.subscription?.close()
         run.executor.shutdownNow()
     }
 
@@ -337,10 +331,9 @@ internal class ProxyPage : Closeable {
         val delays = mutableMapOf<String, MutableMap<String, Delay>>()
     }
 
-    private inner class TestRun(val feed: Feed, val group: String, val proxy: String?) {
-        val executor = Executors.newSingleThreadExecutor { Thread(it, "Concord manual proxy test") }
+    private inner class TestRun(val feed: Feed, val group: String, val proxy: String?, var remaining: Int) {
+        val executor = Executors.newFixedThreadPool(TEST_CONCURRENCY) { Thread(it, "Concord manual proxy test") }
         val expired: Runnable = Runnable { finishTest(feed, this, "测速超时，请重试") }
-        var subscription: Closeable? = null
     }
 
     private data class Delay(val time: Long, val value: Int)
@@ -421,6 +414,7 @@ internal class ProxyPage : Closeable {
         private const val PAGE_ROWS = 192
         // Bundle's String is UTF-16. Keep each reply well below Binder's shared 1 MiB buffer.
         private const val PAGE_CHARS = 32 * 1024
+        private const val TEST_CONCURRENCY = 16
         private const val TEST_TIMEOUT = 5_000
     }
 }
